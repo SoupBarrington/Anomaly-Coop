@@ -1,0 +1,3 @@
+host PASS=19 FAIL=0 FATAL=False
+client PASS=22 FAIL=0 FATAL=False
+client2 PASS=19 FAIL=1 FATAL=False
