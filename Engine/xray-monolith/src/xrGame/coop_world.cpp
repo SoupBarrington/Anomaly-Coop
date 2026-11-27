@@ -134,6 +134,13 @@ std::map<u32,std::vector<u8>> published_box_access;
 u32 box_sample_time=0;
 std::map<u16,coop_world::StalkerVitals> stalker_corpses;
 u32 corpse_sample_time=0;
+// Dead bodies are published once, after the shell sleeps or two seconds pass.
+// A kick on the authority must not drag the mirror's corpse through the level.
+struct MutantCorpseWatch { u32 seen=0; bool published=false; };
+std::map<uint32_t,MutantCorpseWatch> mutant_corpse_watch;
+std::set<uint32_t> local_mutant_ragdoll;
+std::map<u16,u32> stalker_corpse_seen;
+std::set<u16> stalker_corpse_settled;
 struct StalkerExit {
     coop_world::Scope scope;
     coop_world::StalkerPresence event;
@@ -298,6 +305,7 @@ void coop_world_cleanup()
     personal_roots.clear();
     mirror_stalker_exit={};mirror_retirement={};
     loaded_bindings.clear(); loaded_registry = nullptr;
+    local_mutant_ragdoll.clear();mutant_corpse_watch.clear();stalker_corpse_seen.clear();stalker_corpse_settled.clear();
     if (allocated) for (const auto& path : paths) DeleteFileA(path);
     allocated = false; started = false; basename[0] = 0;
 }
@@ -313,7 +321,7 @@ bool coop_world_journal_begin(const coop_world::Scope& scope)
     selected_ready_pending.clear();selected_ready_emitted=selected_ready_cancelled=0;
     selected_baseline={};selected_baseline_bytes.clear();selected_baseline_serial=0;selected_baseline_valid=false;
     selected_bundle={};selected_bundle_bytes={};selected_bundle_valid=false;
-    journal_poses.clear();
+    journal_poses.clear();mutant_corpse_watch.clear();
     journal_pose_emitted=journal_pose_deferred=0;
     journal_failed = false; journal_save_rejected = 0;
     return true;
@@ -324,7 +332,7 @@ void coop_world_journal_end()
     coop_world_window_release();
     watched_squads.clear();published_memberships.clear();departed_squads.clear();squads_dirty=false;squad_sample_time=0;
     watched_boxes.clear();published_box_access.clear();box_sample_time=0;
-    ground_poses.clear();ground_pose_time=0;published_inventory.clear();inventory_sample_time=0;spawned_inventory.clear();moved_inventory.clear();stalker_corpses.clear();switched_stalkers.clear();snapshot_stalkers.clear();authority_journal.end(); journal_registry = nullptr;
+    ground_poses.clear();ground_pose_time=0;published_inventory.clear();inventory_sample_time=0;spawned_inventory.clear();moved_inventory.clear();stalker_corpses.clear();stalker_corpse_seen.clear();stalker_corpse_settled.clear();switched_stalkers.clear();snapshot_stalkers.clear();authority_journal.end(); journal_registry = nullptr;
     capture_fields_active=false;capture_fields_started=false;capture_fields.clear();capture_field_failed=false;
     capture_field_checks=capture_field_reads=capture_write_attempts=0;capture_field_objects=0;
     capture_callback_failures=0;
@@ -333,7 +341,7 @@ void coop_world_journal_end()
     selected_ready_pending.clear();selected_ready_emitted=selected_ready_cancelled=0;
     selected_baseline={};selected_baseline_bytes.clear();selected_baseline_serial=0;selected_baseline_valid=false;
     selected_bundle={};selected_bundle_bytes={};selected_bundle_valid=false;
-    journal_poses.clear();
+    journal_poses.clear();mutant_corpse_watch.clear();
     journal_pose_emitted=journal_pose_deferred=0;
     journal_failed = false; journal_save_rejected = 0;
 }
@@ -427,6 +435,22 @@ void coop_world_sample_poses(bool force)
         }
         for (float value:pose) if (!std::isfinite(value)) { mark_journal_failure(__FUNCTION__,__LINE__); return; }
         if (next.count(life)) { mark_journal_failure(__FUNCTION__,__LINE__); return; }
+        if(section==1 && creature && creature->AlreadyDie()) {
+            auto* holder=object->cast_physics_shell_holder();
+            auto* shell=holder?holder->PPhysicsShell():nullptr;
+            auto& watch=mutant_corpse_watch[life];
+            if(!watch.seen)watch.seen=now;
+            const u32 age=now-watch.seen;
+            const bool asleep=age>=300 && shell && shell->isActive() && !shell->isEnabled();
+            if(watch.published || (!asleep && age<2000)) {
+                const auto kept=journal_poses.find(life);
+                if(kept!=journal_poses.end())next.emplace(life,kept->second);
+                else next.emplace(life,coop_world::PoseSample{pose,now});
+                continue;
+            }
+            watch.published=true;
+            Msg("* coop mutant corpse settled life=%u asleep=%u",life,unsigned(asleep));
+        }
         const auto old=journal_poses.find(life);
         if (old!=journal_poses.end() && !old->second.due(pose,now,force)) {
             if (old->second.pose!=pose) ++journal_pose_deferred;
@@ -537,7 +561,7 @@ void coop_world_removed_bound(const CALifeObjectRegistry& registry,const CoopBou
             authority_journal.append(authority_journal.scope(),coop_world::JournalKind::BoundRemove,r.life,r.owner,{3,0})!=coop_world::JournalResult::Ok) {
             mark_journal_failure(__FUNCTION__,__LINE__);return;
         }
-        watched_squads.erase(r.id);selected_ready_pending.erase(r.life);journal_birth_pending.erase(r.life);journal_poses.erase(r.life);
+        watched_squads.erase(r.id);selected_ready_pending.erase(r.life);journal_birth_pending.erase(r.life);journal_poses.erase(r.life);mutant_corpse_watch.erase(r.life);
         parent_catalog.erase(row);return;
     }
     if(r.squad) {
@@ -559,7 +583,7 @@ void coop_world_removed_bound(const CALifeObjectRegistry& registry,const CoopBou
         coop_stalker_view::unbind_host(r.id,r.life);switched_stalkers.erase(r.id);stalker_corpses.erase(r.id);
     }
     published_box_access.erase(r.life);watched_boxes.erase(r.id);
-    published_inventory.erase(r.life);parent_catalog.erase(row);selected_ready_pending.erase(r.life);journal_birth_pending.erase(r.life);journal_poses.erase(r.life);
+    published_inventory.erase(r.life);parent_catalog.erase(row);selected_ready_pending.erase(r.life);journal_birth_pending.erase(r.life);journal_poses.erase(r.life);mutant_corpse_watch.erase(r.life);
     Msg("* coop bound removal published life=%u owner=%u online=%u",r.life,r.owner,unsigned(r.online));
 }
 static void coop_world_watch_new_squad(const CALifeObjectRegistry& registry,CSE_ALifeDynamicObject* object)
@@ -702,7 +726,7 @@ void coop_world_committed_parent_change(CoopParentChange change,bool destroying)
         return;
     }
     if(coop_world_queue_parent_event(change,parent_life))return;
-    journal_poses.erase(life); // next root observation is immediate after ownership changes
+    journal_poses.erase(life);mutant_corpse_watch.erase(life); // next root observation is immediate after ownership changes
     const auto result=authority_journal.append(authority_journal.scope(),coop_world::JournalKind::RegistryParent,
         life,parent_life,{1,change.section});
     if (result!=coop_world::JournalResult::Ok) mark_journal_failure(__FUNCTION__,__LINE__);
@@ -715,7 +739,7 @@ void coop_world_removed_life(const CALifeObjectRegistry& registry,CoopLifeRemova
     selected_ready_cancelled+=selected_ready_pending.erase(removal.life);
     journal_birth_pending.erase(removal.life);
     journal_dead_lives.erase(removal.life);
-    journal_poses.erase(removal.life);
+    journal_poses.erase(removal.life);mutant_corpse_watch.erase(removal.life);
     uint32_t previous_owner=0;
     parent_queue.committed_parent(removal.life,previous_owner);
     for(const auto& row:parent_catalog)if(row.life==previous_owner && row.domain==coop_world::ObjectDomain::Actor){previous_owner=0;break;}
@@ -906,16 +930,26 @@ static bool sample_stalker_corpses()
     for(auto it=stalker_corpses.begin();it!=stalker_corpses.end();) {
         const auto id=it->first;const auto& before=it->second;
         if(coop_stalker_view::watched(id)!=before.life || coop_world_object_life(id)!=before.life) {
+            stalker_corpse_seen.erase(id);stalker_corpse_settled.erase(id);
             it=stalker_corpses.erase(it);continue;
         }
+        if(stalker_corpse_settled.count(id)){++it;continue;}
         coop_world::StalkerVitals after;
         if(!read_stalker_vitals(id,before.life,after) || after.skeleton!=before.skeleton || after.bones.size()!=before.bones.size())return false;
+        const auto seen=stalker_corpse_seen.emplace(id,now).first;
+        auto* npc=smart_cast<CAI_Stalker*>(Level().Objects.net_Find(id));
+        auto* shell=npc?npc->PPhysicsShell():nullptr;
+        const u32 age=now-seen->second;
+        const bool asleep=age>=300 && shell && shell->isActive() && !shell->isEnabled();
+        if(!asleep && age<2000){++it;continue;}
         if(!coop_world::same_corpse_pose(before,after)) {
             std::vector<u8> bytes;
             if(!coop_world::encode_stalker_vitals(after,bytes) || authority_journal.append(authority_journal.scope(),
                 coop_world::JournalKind::StalkerVitals,after.life,0,bytes)!=coop_world::JournalResult::Ok)return false;
             it->second=std::move(after);
         }
+        stalker_corpse_settled.insert(id);
+        Msg("* coop stalker corpse settled life=%u asleep=%u",before.life,unsigned(asleep));
         ++it;
     }
     return true;
@@ -976,7 +1010,7 @@ void coop_world_creature_offline(const CALifeObjectRegistry& registry,u16 id,Coo
     // The departing physics object may survive the switch by several frames.
     // Its next publishable runtime state is the completed online spawn.
     journal_birth_pending.insert(life);
-    journal_poses.erase(life);
+    journal_poses.erase(life);mutant_corpse_watch.erase(life);
 }
 void coop_world_queue_runtime_ready(CoopRuntimeReady ready)
 {
@@ -1041,7 +1075,7 @@ void coop_world_capture_parents()
         if(authority_journal.append(authority_journal.scope(),kind,event.state.life,owner_life,bytes)!=coop_world::JournalResult::Ok)return false;
         item->parent=parent;
         item->domain=kind==JournalKind::ActorPickup?coop_world::ObjectDomain::Personal:coop_world::ObjectDomain::CommonItem;
-        journal_poses.erase(event.state.life);
+        journal_poses.erase(event.state.life);mutant_corpse_watch.erase(event.state.life);
         Msg("* coop parent captured life=%u previous=%u parent=%u bytes=%u",event.state.life,event.previous,event.state.parent_life,unsigned(bytes.size()));
         Msg("* coop parent receipt ticket=%llu completed=1",(unsigned long long)ticket);
         return true;
@@ -2119,7 +2153,7 @@ bool coop_world_snapshot(coop_world_wire::Pair& pair)
             for(const auto& row:capture_ids)if((row.domain==coop_world::ObjectDomain::CommonOther || row.domain==coop_world::ObjectDomain::OtherMap) && row.parent==65535 &&
                 smart_cast<CSE_ALifeOnlineOfflineGroup*>(journal_registry->object(row.local,true)))watched_squads[row.local]=row.life;
             if(!publish_squads(true,true))ok=false;
-            switched_stalkers.clear();stalker_corpses.clear();
+            switched_stalkers.clear();stalker_corpses.clear();stalker_corpse_seen.clear();stalker_corpse_settled.clear();
             coop_stalker_view::clear();snapshot_stalkers.clear();
             std::map<u32,const coop_world::CapturedFields*> humans;
             for (const auto& row:capture_fields)
@@ -2912,6 +2946,8 @@ bool coop_world_apply_loaded_poses(const coop_world::Scope& scope,const std::vec
     // Prepare all root targets before moving any body. Attached items keep their parent's transform.
     for (const auto& expected:plan.expected) {
         if (expected.parent_life) continue;
+        // This mirror already dropped the body. Do not drag that shell to the host root.
+        if (expected.section==1 && expected.dead && local_mutant_ragdoll.count(expected.life)) continue;
         if (!coop_world::initial_pose_rigid(expected.pose)) return reject("matrix",expected.life);
         u16 local=65535;if (!coop_world_resolve(scope,expected.life,local)) return reject("binding",expected.life);
         Target target={};target.life=expected.life;target.pose=coop_pose_matrix(expected);target.ragdoll=expected.section==1&&expected.dead;
@@ -4333,6 +4369,8 @@ bool coop_world_apply_selected_plan(const coop_world::Scope& scope,const coop_wo
         const auto found=std::find_if(target.rows.begin(),target.rows.end(),[&](const coop_world::SelectedState& row){return row.life==life;});
         if(!coop_mirror_dog_death(deaths[i],found->health,found->game_death,false))return false;
         if (!coop_apply_killer(deaths[i],plan.deaths[i].killer)) return false;
+        local_mutant_ragdoll.insert(plan.deaths[i].life);
+        Msg("* coop mutant corpse local life=%u",plan.deaths[i].life);
     }
     for(const auto& t:plan.parents)if(!coop_world_parent_runtime(scope,t,true))return false;
     if(!coop_world_apply_loaded_scalars(scope,bytes,false,false) || !coop_world_apply_loaded_poses(scope,bytes,false,false))return false;

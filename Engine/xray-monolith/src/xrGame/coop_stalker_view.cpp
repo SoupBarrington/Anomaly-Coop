@@ -29,6 +29,10 @@
 
 bool coop_apply_killer(CGameObject*,const std::string&);
 
+// Lives whose death this process already turned into a local shell.
+// Later bone packets must not teleport that shell back into the map.
+static std::set<uint32_t> local_stalker_ragdolls;
+
 bool coop_stalker_view::read_bones(CAI_Stalker& npc,coop_world::StalkerVitals& event)
 {
     if(!coop_world_corpse_layout(npc,256,event.skeleton))return false;
@@ -45,7 +49,7 @@ bool coop_stalker_view::read_bones(CAI_Stalker& npc,coop_world::StalkerVitals& e
 // callbacks. Retire the simulation membership and activate the normal shell.
 struct CoopMirrorStalkerDeathAccess
 {
-    static bool apply(CAI_Stalker& npc,const coop_world::StalkerVitals& event,bool preflight)
+    static bool apply(CAI_Stalker& npc,const coop_world::StalkerVitals& event,bool preflight,bool witnessed)
     {
         auto* support=npc.character_physics_support();
         auto* visual=npc.Visual()?npc.Visual()->dcast_PKinematics():nullptr;
@@ -78,6 +82,22 @@ struct CoopMirrorStalkerDeathAccess
             if(!shell || !shell->get_ElementsNumber() || support->movement()->CharacterExist())return false;
         }
         npc.SetfHealth(event.health);npc.m_game_death_time=event.game_death;
+        // A body this client was already watching falls from its own skeleton.
+        // Writing the host matrices and freezing the elements is what left the
+        // corpse inside the level and stacked contact sounds on every touch.
+        if(witnessed) {
+            if(!shell)return false;
+            if(local_stalker_ragdolls.insert(event.life).second) {
+                Fmatrix physical;shell->GetGlobalTransformDynamic(&physical);
+                if(!ph_boundaries().contains(physical.c)) {
+                    local_stalker_ragdolls.erase(event.life);return false;
+                }
+                npc.XFORM().set(physical);visual->CalculateBones_Invalidate();visual->CalculateBones(TRUE);
+                npc.spatial_move();
+                Msg("* coop stalker corpse local life=%u",event.life);
+            }
+            return npc.AlreadyDie() && npc.GetfHealth()==event.health && coop_apply_killer(&npc,event.killer);
+        }
         if(!layout && (!coop_world_corpse_layout(npc,256,layout) || layout!=event.skeleton || npc.PHGetSyncItemsNumber()!=event.bones.size()))return false;
         for(u16 i=0;i<event.bones.size();++i) {
             const auto& b=event.bones[i];
@@ -86,13 +106,15 @@ struct CoopMirrorStalkerDeathAccess
             state.quaternion.normalize();state.previous_quaternion=state.quaternion;
             state.enabled=false;
             npc.PHGetSyncItem(i)->set_State(state);
-            auto* element=shell->get_ElementByStoreOrder(i);
-            if(!element->isFixed())element->Fix();
             SPHNetState actual={};npc.PHGetSyncItem(i)->get_State(actual);
             const auto& q=actual.quaternion;const auto& expected=state.quaternion;
             const float dot=q.x*expected.x+q.y*expected.y+q.z*expected.z+q.w*expected.w;
             if(!actual.position.similar(state.position,.002f) || !std::isfinite(dot) || std::fabs(dot)<.9999f)return false;
         }
+        // One placement for a body this client did not watch die. Leave the
+        // shell dynamic so a penetrating snapshot can settle instead of buzzing.
+        shell->Enable();
+        Msg("* coop stalker corpse placed life=%u",event.life);
         // A corpse loaded from disk can have its new object transform at the
         // host position while its reconstructed physics root is elsewhere.
         Fmatrix physical;shell->GetGlobalTransformDynamic(&physical);
@@ -216,7 +238,7 @@ bool play(CCustomMonster& npc,const Row& row)
 }
 void clear()
 {
-    authority.clear();authority_lives.clear();cursor=0;extra_slot=false;clips.clear();tracks.clear();
+    authority.clear();authority_lives.clear();cursor=0;extra_slot=false;clips.clear();tracks.clear();local_stalker_ragdolls.clear();
     sent=received=animated_rows=missed=mutants_animated=mutant_draws=interpolated_draws=0;
 }
 bool bind_host(uint16_t local,uint32_t life)
@@ -305,7 +327,11 @@ bool apply_vitals(const coop_world::Scope& scope,const coop_world::StalkerVitals
     if(!npc || npc->getDestroy() || !se || !se->m_bOnline || se->ID_Parent!=65535 ||
         !coop_world_is_bound_mirror_entity(se) || npc->cNameSect()!=se->s_name)return false;
     if(event.dead()) {
-        if(!CoopMirrorStalkerDeathAccess::apply(*npc,event,preflight))return false;
+        const auto found=tracks.find(local);
+        const u32 local_life=coop_world_object_life(local);
+        const bool witnessed=local_stalker_ragdolls.count(event.life) ||
+            (found!=tracks.end() && found->second.host_life==event.life && found->second.local_life==local_life);
+        if(!CoopMirrorStalkerDeathAccess::apply(*npc,event,preflight,witnessed))return false;
     } else if(npc->AlreadyDie() || npc->GetfHealth()<=0)return false;
     if(preflight)return true;
     if(event.dead()){se->m_game_death_time=event.game_death;se->o_Position=npc->Position();tracks.erase(local);}
