@@ -1,0 +1,957 @@
+-- Installed by b1-game-pickup.py in its disposable two-process run.
+local enabled = string.find(command_line(), "-b1gametest", 1, true)
+local busy = false
+local active_form
+local medical_section="medkit"
+local test_weapon="wpn_pm"
+local test_npc
+local observation
+local anchored_target
+local perf_capture
+local root_capture
+local function capture_root_frame()
+    local p=root_capture
+    local d=device()
+    if p.last==d.frame then return end
+    p.last=d.frame
+    local now=d:time_continual()-p.start
+    local obj=assert(level.object_by_id(p.id))
+    if p.finish then
+        local fraction=math.min(1,math.max(0,(now-700)/2600))
+        local pos=vector():set(p.origin.x+(p.finish.x-p.origin.x)*fraction,
+            p.origin.y+(p.finish.y-p.origin.y)*fraction,p.origin.z+(p.finish.z-p.origin.z)*fraction)
+        obj:set_npc_position(pos)
+    end
+    local pos=obj:position()
+    p.rows[#p.rows+1]=string.format("%d %d %.5f %.5f %.5f",d.frame,now,pos.x,pos.y,pos.z)
+    if now>=4300 then
+        local f=assert(io.open(getFS():update_path("$app_data_root$","perf_walk.txt"),"w"))
+        f:write(table.concat(p.rows,"\n"));f:close()
+        root_capture=nil
+    end
+end
+local function capture_perf_frame()
+    local p=perf_capture
+    local d=device()
+    if p.last==d.frame then return end
+    p.last=d.frame
+    local now=d:time_continual()-p.start
+    local gun=db.actor:active_item()
+    local ammo=gun and gun:section()==test_weapon and gun:get_ammo_in_magazine() or -1
+    if p.target and now>=600 and now<1550 then
+        local target=level.object_by_id(p.target)
+        if target and target:alive() then
+            local point=IsStalker(target) and target:bone_position("bip01_spine2") or target:center(false)
+            db.actor:actor_look_at_point(point)
+        end
+    end
+    local fire=p.fire and now>=1000 and now<1550
+    if fire~=p.pressed then
+        local key=bind_to_dik(key_bindings.kWPN_FIRE)
+        if fire then level.press_action(key) else level.release_action(key) end
+        p.pressed=fire
+    end
+    p.rows[#p.rows+1]=string.format("%d %d %d",d.frame,now,ammo)
+    if now>=3400 then
+        local filename=getFS():update_path("$app_data_root$","perf_"..p.name..".txt")
+        local file=assert(io.open(filename,"w"))
+        file:write(table.concat(p.rows,"\n"))
+        file:close()
+        perf_capture=nil
+    end
+end
+local function observe_mutant()
+    if not level.present() then observation=nil;return end
+    if not observation or time_global()-observation.last<30 then return end
+    local obj=level.object_by_id(observation.id)
+    if not obj or not obj:alive() then observation=nil;return end
+    local left=obj:bone_position("bip01_l_foot")
+    local right=obj:bone_position("bip01_r_foot")
+    local head=obj:bone_position("bip01_head")
+    local p=obj:position()
+    local elapsed=time_global()-observation.start
+    local file=assert(io.open(getFS():update_path("$app_data_root$","motion.txt"),"a"))
+    file:write(string.format("%d %.4f %.4f %.4f %.4f %.4f %.4f\n",elapsed,p.x,p.y,p.z,
+        left:distance_to(right),left:distance_to(head),right:distance_to(head)))
+    file:close()
+    observation.last=time_global()
+    if elapsed>=4500 then observation=nil end
+end
+local fixture_positions={}
+local function path(name) return getFS():update_path("$app_data_root$",name) end
+local function record(text)
+    local file = assert(io.open(path("evidence.txt"),"a"))
+    file:write(text,"\n")
+    file:close()
+end
+local function console(command) get_console():execute(command) end
+local function create_character()
+    local ini=ini_file("items\\settings\\new_game_loadouts.ltx")
+    local gear={}
+    local eco=ui_coop_character_create.economy()
+    for i=0,ini:line_count("stalker_loadout")-1 do
+        local _,name,line=ini:r_line("stalker_loadout",i,"","")
+        local v=str_explode(line,",")
+        if v[1]=="false" and (not v[4] or eco<=tonumber(v[4])) then
+            for _=1,tonumber(v[2]) do gear[#gear+1]=name end
+        end
+    end
+    if test_weapon~="wpn_pm" then gear[#gear+1]=test_weapon end
+    local start=ui_coop_character_create.starts("stalker","l01_escape")[1]
+    assert(start)
+    coop.create_character("PickupTester","stalker",start,"ui_inGame2_no_data",table.concat(gear,","))
+end
+local function wall_fixture()
+    local function solid(from,to)
+        local dir=vector():sub(to,from)
+        local len=dir:magnitude()
+        local hit=rq_result()
+        return level.ray_pick(from,dir:normalize(),len,rq_target.rqtStatic,hit,db.actor)
+           and hit.range>.25 and hit.range<len-.2 and bit.band(hit.material_flags,128)==0
+    end
+    local start=db.actor:position()
+    local nodes={}
+    for id in pairs(level.get_nearby_vertices(start,32)) do nodes[#nodes+1]=id end
+    table.sort(nodes,function(a,b) return level.vertex_position(a):distance_to(start)<level.vertex_position(b):distance_to(start) end)
+    for _,a in ipairs(nodes) do
+        local from=level.vertex_position(a)
+        for b in pairs(level.get_nearby_vertices(from,1.85)) do
+            local pos=level.vertex_position(b)
+            local d=from:distance_to(pos)
+            if d>.85 and d<1.85 and math.abs(pos.y-from.y)<.35 then
+                local top=vector():set(from.x,from.y+1.55,from.z)
+                local low=vector():set(from.x,from.y+.9,from.z)
+                local target=vector():set(pos.x,pos.y+.12,pos.z)
+                if solid(top,target) and solid(low,target) then
+                    local item=assert(alife():create(medical_section,target,b,db.actor:game_vertex_id()))
+                    record(string.format("wall item=%d observer_vertex=%d distance=%.2f",item.id,a,d))
+                    return
+                end
+            end
+        end
+    end
+    error("no close pickup positions separated by solid geometry")
+end
+local function offmap_anchor()
+    local sim,graph=alife(),game_graph()
+    local current=graph:vertex(db.actor:game_vertex_id()):level_id()
+    local anchor
+    for i=1,65534 do
+        local se=sim:object(i)
+        if se and se:section_name():match("^sim_default_") and se.m_game_vertex_id~=65535 and
+            graph:vertex(se.m_game_vertex_id):level_id()~=current and se.m_level_vertex_id~=4294967295 then
+            anchor=se;break
+        end
+    end
+    return assert(anchor,"no offmap stalker")
+end
+
+local function act(line)
+    local cmd,arg=line:match("^(%S+)%s*(.*)$")
+    local id=tonumber(arg)
+    if not level.present() then
+        local menu_commands={ping=true,load=true,join=true,character=true,status=true,leave=true,quit=true,
+            resume=true,new_dialog=true,new_confirm=true,solo_state=true,reload_test=true}
+        assert(menu_commands[cmd],"level unavailable for "..cmd)
+    end
+    if cmd=="ping" then return
+    elseif cmd=="load" then console("start server(player - autosave/single/alife/load)")
+    elseif cmd=="new_dialog" then active_form:ShowFactionUI()
+    elseif cmd=="new_confirm" then
+        active_form.character_name:SetText("SoloRegression")
+        active_form:OnStartGame()
+    elseif cmd=="travel" then console("jump_to_level "..(arg~="" and arg or "l02_garbage"))
+    elseif cmd=="solo_state" then
+        if level.present() and db.actor then record("map="..level.name().." alive="..tostring(db.actor:alive()))
+        else record("no actor") end
+    elseif cmd=="perf_safe" then
+        console("g_god on")
+        console("ai_ignore_actor on")
+    elseif cmd=="protect_observer" then
+        assert(db.actor:alive())
+        console("g_god on")
+    elseif cmd=="perf_population" then
+        local count=0
+        for _,entry in pairs(db.storage) do
+            local npc=entry.object
+            if npc and npc:id()~=db.actor:id() and IsStalker(npc) and npc:alive() and
+                npc:position():distance_to(db.actor:position())<=60 then count=count+1 end
+        end
+        record("nearby stalkers="..count)
+    elseif cmd=="perf_walk" then
+        local role,local_id=arg:match("^(%a+) (%d+)$")
+        local npc=assert(level.object_by_id(tonumber(local_id)))
+        local origin=npc:position()
+        local finish
+        if role=="drive" then
+            for vertex in pairs(level.get_nearby_vertices(origin,8)) do
+                local p=level.vertex_position(vertex)
+                local distance=p:distance_to(origin)
+                if distance>5 and distance<6 and math.abs(p.y-origin.y)<.3 then finish=p;break end
+            end
+            assert(finish,"no level ground for the motion sample")
+        else assert(role=="watch") end
+        root_capture={id=npc:id(),origin=origin,finish=finish,start=device():time_continual(),rows={}}
+    elseif cmd=="perf_weapon" then
+        if not db.actor:object(test_weapon) then assert(alife_create_item(test_weapon,db.actor)) end
+    elseif cmd=="perf_ammo" then
+        local gun=assert(db.actor:active_item())
+        assert(gun:section()==test_weapon)
+        gun:set_ammo_elapsed(ini_sys:r_u32(test_weapon,"ammo_mag_size"))
+    elseif cmd=="perf_sky" then
+        local pos=db.actor:position()
+        db.actor:actor_look_at_point(vector():set(pos.x+4,pos.y+60,pos.z+1))
+    elseif cmd=="perf_begin" then
+        local name,mode,target=arg:match("^([%w_]+) (%a+)%s*(%d*)$")
+        assert(name and (mode=="fire" or mode=="watch"))
+        perf_capture={name=name,fire=mode=="fire",target=tonumber(target),pressed=false,rows={},start=device():time_continual()}
+    elseif cmd=="wallet" then record("wallet="..db.actor:money())
+    elseif cmd=="solo_die" then db.actor:kill(db.actor)
+    elseif cmd=="finish_arrival" then
+        assert(db.actor and db.actor:alive())
+        if game.has_active_tutorial() then game.stop_tutorial() end
+        device():pause(false)
+    elseif cmd=="death_screen" then
+        assert(not db.actor:alive() and game.has_active_tutorial(),"no death tutorial")
+        console("screenshot b1_solo_death")
+    elseif cmd=="save_test" then console("save b1_shot_regression")
+    elseif cmd=="reload_test" then console("load b1_shot_regression")
+    elseif cmd=="resume" then console("main_menu off"); device():pause(false)
+    elseif cmd=="host" or cmd=="leave" or cmd=="quit" then console(cmd)
+    elseif cmd=="status" then console("status"); console("flush")
+    elseif cmd=="join" then console("join 127.0.0.1 "..arg)
+    elseif cmd=="character" then create_character()
+    elseif cmd=="spawn" or cmd=="spawn_box" then
+        local start=db.actor:position()
+        local node,distance
+        for v in pairs(level.get_nearby_vertices(start,22)) do
+            local pos=level.vertex_position(v)
+            local d=pos:distance_to(start)
+            local usable=d>4 and (not distance or d<distance)
+            for _,other in ipairs(fixture_positions) do
+                if pos:distance_to(other)<4.5 then usable=false break end
+            end
+            if usable then node,distance=v,d end
+        end
+        local pos=level.vertex_position(assert(node))
+        fixture_positions[#fixture_positions+1]=pos
+        pos.y=pos.y+.2
+        local se=assert(alife():create(cmd=="spawn_box" and "inventory_box" or medical_section,pos,node,db.actor:game_vertex_id()))
+        if cmd=="spawn_box" then test_npc=se.id end
+        record("fixture "..se.id)
+    elseif cmd=="wall" then wall_fixture()
+    elseif cmd=="stand_vertex" then
+        db.actor:set_actor_position(level.vertex_position(id),false,false)
+    elseif cmd=="face_item" then
+        -- The default continuous mode polls a physical keyboard. The game's
+        -- single-press setting routes the synthetic F press through ActorUse.
+        console("g_multi_item_pickup off")
+        local item=assert(level.object_by_id(id))
+        local pos=item:position()
+        pos.x=pos.x+.9
+        pos.y=pos.y+.12
+        db.actor:set_actor_position(pos,false,false)
+        db.actor:actor_look_at_point(item:center(false))
+    elseif cmd=="aim_item" then
+        local target=assert(level.object_by_id(id)):center(false)
+        db.actor:actor_look_at_point(target)
+        record(string.format("ground target %.2f %.2f %.2f distance=%.2f",target.x,target.y,target.z,db.actor:position():distance_to(target)))
+    elseif cmd=="use_down" or cmd=="use_up" then
+        local dik=bind_to_dik(key_bindings.kUSE)
+        if cmd=="use_down" then level.press_action(dik) else level.release_action(dik) end
+    elseif cmd=="condition" then
+        local item=assert(level.object_by_id(id))
+        item:set_condition(.375);item:set_remaining_uses(1)
+    elseif cmd=="quiet_site" then
+        local start=db.actor:position()
+        local people={}
+        for _,entry in pairs(db.storage) do
+            local obj=entry.object
+            if obj and IsStalker(obj) and obj:alive() and obj:id()~=db.actor:id() then people[#people+1]=obj:position() end
+        end
+        -- A level changer can move the standalone host while placing test bodies.
+        local exits={}
+        for i=1,65534 do
+            local o=level.object_by_id(i)
+            if o and (o:clsid()==clsid.level_changer_s or o:clsid()==clsid.level_changer) then
+                exits[#exits+1]=o:position()
+            end
+        end
+        local best,score
+        for vertex in pairs(level.get_nearby_vertices(start,80)) do
+            local pos=level.vertex_position(vertex)
+            local nearest=200
+            for _,npc in ipairs(people) do nearest=math.min(nearest,pos:distance_to(npc)) end
+            local safe=true
+            for _,exit in ipairs(exits) do
+                if pos:distance_to(exit)<70 then safe=false;break end
+            end
+            if safe and (not score or nearest>score) then best,score=pos,nearest end
+        end
+        assert(score and score>45)
+        db.actor:set_actor_position(best,false,false)
+        record(string.format("firing site %.1fm from nearest stalker",score))
+    elseif cmd=="offmap_person" then
+        local anchor=offmap_anchor()
+        local sim=alife()
+        local newcomer=assert(sim:create(arg,anchor.position,anchor.m_level_vertex_id,anchor.m_game_vertex_id))
+        record("offmap person "..newcomer.id)
+    elseif cmd=="offmap_item" then
+        local owner,section=arg:match("^(%d+) ([%w_]+)$")
+        local parent=assert(alife():object(tonumber(owner)))
+        local item=assert(alife():create(section,parent.position,parent.m_level_vertex_id,parent.m_game_vertex_id,parent.id))
+        record("offmap item "..item.id)
+    elseif cmd=="release_offmap" then
+        local se=assert(alife():object(id))
+        assert(not level.object_by_id(id) and game_graph():vertex(se.m_game_vertex_id):level_id()~=
+            game_graph():vertex(db.actor:game_vertex_id()):level_id(),"expected offmap fixture")
+        alife():release(se,true)
+    elseif cmd=="depart_squad" then
+        local group=assert(alife():object(id))
+        local anchor=offmap_anchor()
+        local target_level=game_graph():vertex(anchor.m_game_vertex_id):level_id()
+        local destination,distance
+        for _,smart in pairs(SIMBOARD.smarts_by_names) do
+            if game_graph():vertex(smart.m_game_vertex_id):level_id()==target_level then
+                local d=smart.position:distance_to(anchor.position)
+                if not distance or d<distance then destination,distance=smart,d end
+            end
+        end
+        group.scripted_target=assert(destination):name()
+        SIMBOARD:assign_squad_to_smart(group,destination.id)
+        group.force_online=false
+        alife():set_switch_online(id,false)
+        alife():set_switch_offline(id,true)
+        TeleportSquad(group,destination.position,destination.m_level_vertex_id,destination.m_game_vertex_id)
+        record("departure map="..alife():level_name(target_level))
+    elseif cmd=="arrive" or cmd=="arrive_squad" then
+        local vertex=db.actor:level_vertex_id()
+        for v in pairs(level.get_nearby_vertices(db.actor:position(),12)) do
+            if db.actor:position():distance_to(level.vertex_position(v))>5 then vertex=v;break end
+        end
+        if cmd=="arrive_squad" then
+            local group=assert(alife():object(id))
+            local destination,distance
+            local current=game_graph():vertex(db.actor:game_vertex_id()):level_id()
+            for _,smart in pairs(SIMBOARD.smarts_by_names) do
+                if game_graph():vertex(smart.m_game_vertex_id):level_id()==current then
+                    local d=smart.position:distance_to(db.actor:position())
+                    if not distance or d<distance then destination,distance=smart,d end
+                end
+            end
+            group.scripted_target=assert(destination):name()
+            SIMBOARD:assign_squad_to_smart(group,destination.id)
+            TeleportSquad(group,level.vertex_position(vertex),vertex,db.actor:game_vertex_id())
+            -- Use the stock task flag to override daytime and player proximity exclusions.
+            group.force_online=true
+            group:check_online_status()
+            alife():set_switch_online(id,true)
+            alife():set_switch_offline(id,false)
+        else
+            TeleportObject(id,level.vertex_position(vertex),vertex,db.actor:game_vertex_id())
+            alife():set_switch_online(id,true)
+        end
+    elseif cmd=="spawn_squad" or cmd=="offmap_squad" then
+        local node=db.actor:level_vertex_id()
+        for v in pairs(level.get_nearby_vertices(db.actor:position(),12)) do
+            if db.actor:position():distance_to(level.vertex_position(v))>6 then node=v break end
+        end
+        local pos,gid=level.vertex_position(node),db.actor:game_vertex_id()
+        if cmd=="offmap_squad" then
+            local anchor=offmap_anchor()
+            pos,node,gid=anchor.position,anchor.m_level_vertex_id,anchor.m_game_vertex_id
+        end
+        local group=assert(alife():create(arg,pos,node,gid))
+        group:create_npc(nil,pos,node,gid)
+        for edge in group:squad_members() do
+            SIMBOARD:setup_squad_and_group(edge.object)
+            SendScriptCallback("squad_on_npc_creation",group,edge.object)
+        end
+        record("squad fixture "..group.id)
+    elseif cmd=="exists" then
+        record("present="..tostring(alife():object(id)~=nil or level.object_by_id(id)~=nil))
+    elseif cmd=="squad_state" then
+        local group=alife():object(id)
+        if group then
+            record("squad section="..group:section_name().." board="..tostring(SIMBOARD.squads[id]~=nil))
+            record(string.format("squad location map=%s graph=%d distance=%.1f",alife():level_name(game_graph():vertex(group.m_game_vertex_id):level_id()),
+                group.m_game_vertex_id,group.position:distance_to(db.actor:position())))
+            for edge in group:squad_members() do
+                local member=assert(alife():object(edge.id))
+                record(string.format("edge id=%d registry_group=%s typed_group=%s",edge.id,tostring(member.group_id),tostring(edge.object.group_id)))
+                assert(edge.object.group_id==id,"wrong member group")
+                record(string.format("unit %d %s online=%s graph=%d smart=%s",edge.id,member:section_name(),
+                    tostring(level.object_by_id(edge.id)~=nil),member.m_game_vertex_id,tostring(edge.object.m_smart_terrain_id)))
+            end
+        else assert(SIMBOARD.squads[id]==nil,"stale simulation board entry");record("squad absent") end
+    elseif cmd=="add_squad_unit" then
+        local owner,section=arg:match("^(%d+) ([%w_]+)$")
+        local group=assert(alife():object(tonumber(owner)))
+        local unit=assert(group:add_squad_member(section,group.position,group.m_level_vertex_id,group.m_game_vertex_id,1))
+        SIMBOARD:setup_squad_and_group(assert(alife():object(unit)))
+        record("added squad unit "..unit)
+    elseif cmd=="release_squad" then
+        SIMBOARD:remove_squad(assert(alife():object(id)))
+    elseif cmd=="dog" or cmd=="offline_dog" then
+        local start=db.actor:position()
+        local node,distance
+        for vertex in pairs(level.get_nearby_vertices(start,12)) do
+            local d=start:distance_to(level.vertex_position(vertex))
+            if d>=5 and (not distance or d<distance) then node,distance=vertex,d end
+        end
+        local pos=level.vertex_position(assert(node))
+        local section=arg~="" and arg or "dog_weak"
+        assert(ini_sys:section_exist(section),"inactive creature section "..section)
+        local se=assert(alife():create(section,pos,node,db.actor:game_vertex_id()))
+        if cmd=="offline_dog" then
+            alife():set_switch_online(se.id,false)
+            alife():set_switch_offline(se.id,true)
+        end
+        record(string.format("dog %d node=%d distance=%.2f",se.id,node,distance))
+    elseif cmd=="allow_online" or cmd=="allow_offline" then
+        local online=cmd=="allow_online"
+        alife():set_switch_online(id,online)
+        alife():set_switch_offline(id,not online)
+    elseif cmd=="spawn_consumable" then
+        assert(coop.is_shared_consumable(arg))
+        local origin=db.actor:position()
+        local node
+        for vertex in pairs(level.get_nearby_vertices(origin,8)) do
+            if origin:distance_to(level.vertex_position(vertex))>3 then node=vertex break end
+        end
+        local position=level.vertex_position(assert(node))
+        position.y=position.y+.15
+        local item=assert(alife():create(arg,position,node,db.actor:game_vertex_id()))
+        record("new consumable "..item.id)
+    elseif cmd=="tool_uses" then
+        local target,count=arg:match("^(%d+) (%d+)$")
+        local tool=assert(level.object_by_id(tonumber(target)))
+        assert(tool:section()=="cooking" and tonumber(count)<tool:get_max_uses())
+        tool:set_remaining_uses(tonumber(count))
+        assert(tool:get_remaining_uses()==tonumber(count))
+    elseif cmd=="tool_read" then
+        record("remaining="..assert(level.object_by_id(id)):get_remaining_uses())
+    elseif cmd=="consumables" then
+        assert(coop.is_shared_consumable(arg))
+        for i=1,65534 do
+            local obj=level.object_by_id(i)
+            if obj and not obj:parent() and obj:section()==arg then
+                record(string.format("food %d %s %d/%d %.4f",i,obj:get_visual_name(),obj:get_remaining_uses(),
+                    obj:get_max_uses(),obj:condition()))
+            end
+        end
+    elseif cmd=="variants" then
+        assert(level.present() and db.actor,"session left level")
+        for local_id=1,65534 do
+            local obj=level.object_by_id(local_id)
+            if obj and obj:section()==arg then
+                record(string.format("variant %d alive=%s visual=%s",local_id,tostring(obj:alive()),obj:get_visual_name()))
+            end
+        end
+    elseif cmd=="kill_variant" then
+        local obj=assert(level.object_by_id(id))
+        if obj:clsid()==clsid.poltergeist_s then record("stock death releases creature") end
+        obj:kill(db.actor)
+    elseif cmd=="remove_variant" then
+        alife():release(assert(alife():object(id)),true)
+    elseif cmd=="anchor_target" then
+        local npc=assert(level.object_by_id(id))
+        anchored_target={id=id,position=level.vertex_position(npc:level_vertex_id())}
+    elseif cmd=="hold_dog" then
+        local dog=assert(level.object_by_id(id))
+        dog:movement_enabled(false)
+        record("dog alive="..tostring(dog:alive()).." life="..tostring(coop.object_life(id)))
+    elseif cmd=="dog_state" then
+        local dog=assert(level.object_by_id(id))
+        record(string.format("health=%.7f alive=%s last=%s killer=%s",dog.health,tostring(dog:alive()),
+            tostring(se_load_var(id,nil,"coop_last_shooter") or "nil"),tostring(se_load_var(id,nil,"coop_killer") or "nil")))
+    elseif cmd=="knife" then
+        local knife=db.actor:object("wpn_knife") or db.actor:object("wpn_knife2") or db.actor:object("wpn_knife3")
+        assert(knife)
+        local slot=ini_sys:r_u32(knife:section(),"slot")+1
+        db.actor:move_to_slot(knife,slot)
+        db.actor:activate_slot(slot)
+    elseif cmd=="offset_from" then
+        local start=assert(level.object_by_id(id)):position()
+        local best,score
+        for v in pairs(level.get_nearby_vertices(start,12)) do
+            local p=level.vertex_position(v)
+            local d=p:distance_to(start)
+            if d>=7 and d<=10 and (not score or p.z>score) then best,score=p,p.z end
+        end
+        db.actor:set_actor_position(assert(best),false,false)
+    elseif cmd=="corpse_camera" then
+        local body=assert(level.object_by_id(id))
+        assert(not body:alive())
+        local point=body:center(false)
+        local chosen
+        for v in pairs(level.get_nearby_vertices(point,4)) do
+            local pos=level.vertex_position(v)
+            local d=point:distance_to(pos)
+            if d>2 and d<3.5 and math.abs(pos.y-point.y)<1.1 then chosen=pos;break end
+        end
+        assert(chosen,"no camera vertex next to corpse")
+        db.actor:set_actor_position(chosen,false,false)
+        db.actor:actor_look_at_point(point)
+    elseif cmd=="photo" then console("screenshot b1_visual")
+    elseif cmd=="harvest_aim" then
+        local body=assert(level.object_by_id(id))
+        local point=body:center(false)
+        local pos=level.vertex_position(level.vertex_id(point))
+        pos.x=point.x+.55;pos.z=point.z;pos.y=pos.y+.04
+        db.actor:set_actor_position(pos,false,false)
+        db.actor:actor_look_at_point(point)
+    elseif cmd=="harvest_fixture_parts" or cmd=="harvest_fixture_empty" then
+        local body=assert(level.object_by_id(id))
+        assert(not body:alive())
+        local stock=cmd=="harvest_fixture_parts" and {mutant_part_dog_meat={count=2}} or {}
+        save_var(body,"loot",stock)
+    elseif cmd=="harvest_look" then
+        db.actor:actor_look_at_point(assert(level.object_by_id(id)):center(false))
+    elseif cmd=="harvest_ui" or cmd=="harvest_saved" then
+        local gui=ui_mutant_loot.GUI
+        local stock=cmd=="harvest_saved" and load_var(assert(level.object_by_id(id)),"loot") or
+            (gui and gui:IsShown() and gui.loot)
+        local rows={}
+        for sec,row in pairs(stock or {}) do rows[#rows+1]=sec.."="..row.count end
+        table.sort(rows)
+        local active=db.actor:active_item()
+        record("stock="..table.concat(rows,",").." shown="..tostring(gui and gui:IsShown() or false)..
+            " active="..tostring(active and active:section()).." knife="..tostring(item_knife.get_condition() or 0))
+    elseif cmd=="harvest_bag" then
+        local totals={}
+        db.actor:iterate_inventory(function(_,obj)
+            if obj:section():find("mutant_part_",1,true)==1 or obj:section():find("hide_",1,true)==1 then
+                totals[obj:section()]=(totals[obj:section()] or 0)+1
+            end
+            return false
+        end,db.actor)
+        local rows={}
+        for sec,count in pairs(totals) do rows[#rows+1]=sec.."="..count end
+        table.sort(rows);record("stock="..table.concat(rows,","))
+    elseif cmd=="harvest_host_open" then
+        ui_mutant_loot.start(assert(level.object_by_id(id)))
+    elseif cmd=="harvest_select" then
+        local gui=assert(ui_mutant_loot.GUI);assert(gui:IsShown())
+        local selected=false
+        for _,cell in pairs(gui.CC.cell) do
+            cell.flags.selected=not selected and cell.section==arg or nil
+            if cell.flags.selected then selected=true end
+        end
+        assert(selected);gui:OnButton_LootSelected()
+    elseif cmd=="harvest_all" then
+        local gui=assert(ui_mutant_loot.GUI);assert(gui:IsShown());gui:OnButton_LootAll()
+    elseif cmd=="harvest_close" then
+        local gui=ui_mutant_loot.GUI;if gui and gui:IsShown() then gui:Close() end
+    elseif cmd=="equip_pm" or cmd=="equip_gear" then
+        local gun=cmd=="equip_pm" and assert(db.actor:object(test_weapon)) or assert(level.object_by_id(id))
+        local slot=ini_sys:r_u32(gun:section(),"slot")
+        db.actor:move_to_slot(gun,slot)
+        db.actor:activate_slot(slot)
+    elseif cmd=="reload_gun" then
+        db.actor:reload_weapon()
+    elseif cmd=="gun" then
+        local gun=db.actor:active_item()
+        record("gun "..tostring(gun and gun:section()).." rounds="..tostring(gun and gun:get_ammo_in_magazine()))
+    elseif cmd=="line_up" or cmd=="line_up_again" or cmd=="view_from" or cmd=="aim_dog" then
+        local dog=assert(level.object_by_id(id))
+        local point=IsStalker(dog) and dog:bone_position("bip01_spine2") or dog:center(false)
+        if cmd~="aim_dog" then
+            local origin=dog:position()
+            local best,score
+            local observing=cmd=="view_from"
+            for node in pairs(level.get_nearby_vertices(origin,observing and 12 or 5)) do
+                local p=level.vertex_position(node)
+                local distance=p:distance_to(origin)
+                if distance>1.6 and distance<(observing and 11 or 3.5) and math.abs(p.y-origin.y)<(observing and 2.5 or 1) then
+                    local eye=vector():set(p.x,p.y+1.55,p.z)
+                    local ray=vector():sub(point,eye)
+                    local length=ray:magnitude()
+                    local hit=rq_result()
+                    local free=not level.ray_pick(eye,ray:normalize(),length,rq_target.rqtStatic,hit,db.actor)
+                    local rank=observing and -math.abs(distance-4) or (cmd=="line_up" and p.x-origin.x or origin.z-p.z)
+                    if free and (not score or rank>score) then best,score=p,rank end
+                end
+            end
+            db.actor:set_actor_position(assert(best,"no unobstructed firing vertex"),false,false)
+        end
+        db.actor:actor_look_at_point(point)
+        local p=db.actor:position()
+        record(string.format("sight actor %.2f %.2f %.2f target %.2f %.2f %.2f",p.x,p.y,p.z,point.x,point.y,point.z))
+    elseif cmd=="fire_down" or cmd=="fire_up" then
+        local dik=bind_to_dik(key_bindings.kWPN_FIRE)
+        if cmd=="fire_down" then level.press_action(dik) else level.release_action(dik) end
+    elseif cmd=="firing_npc" then
+        local npc=assert(level.object_by_id(id))
+        local from=db.actor:position()
+        local best,dist
+        for vertex in pairs(level.get_nearby_vertices(from,10)) do
+            local pos=level.vertex_position(vertex)
+            local d=from:distance_to(pos)
+            if d>5 and (not dist or d<dist) then best,dist=pos,d end
+        end
+        npc:set_npc_position(assert(best))
+    elseif cmd=="npc_identity" then
+        local npc=assert(level.object_by_id(id))
+        record(string.format("identity %s|%s|%s|%d|%d|%d",npc:character_name(),npc:get_visual_name(),
+            npc:character_community(),npc:character_rank(),npc:character_reputation(),npc:money()))
+    elseif cmd=="npc_inventory" then
+        local npc=assert(level.object_by_id(id))
+        local rows={}
+        npc:iterate_inventory(function(_,item)
+            if alife():object(item:id()) then
+                rows[#rows+1]=tostring(item:id()).."="..item:section()
+            end
+            return false
+        end,npc)
+        table.sort(rows)
+        record("gear "..table.concat(rows,","))
+    elseif cmd=="box_ready" then
+        local box=level.object_by_id(id)
+        record("ready="..tostring(box~=nil and IsInvbox(box)))
+    elseif cmd=="boxes" then
+        for i=1,65534 do
+            local box=level.object_by_id(i)
+            if box and box:section()=="inventory_box" and IsInvbox(box) then
+                local p=box:position()
+                record(string.format("box %d closed=%d can_take=%d at %.2f %.2f %.2f",i,
+                    box:inv_box_closed_status() and 1 or 0,box:inv_box_can_take_status() and 1 or 0,p.x,p.y,p.z))
+            end
+        end
+    elseif cmd=="push_gear" then
+        local obj=assert(level.object_by_id(id))
+        assert(not obj:parent(),"fixture item attached")
+        local shell=assert(obj:get_physics_shell())
+        local mass=shell:get_element_by_order(0):get_mass()
+        shell:apply_force(350*mass,500*mass,0)
+    elseif cmd=="world_gear" then
+        local owner,section=arg:match("^(%d+) ([%w_]+)$")
+        owner=tonumber(owner)
+        local parent=owner~=0 and assert(level.object_by_id(owner)) or db.actor
+        local node=parent:level_vertex_id()
+        if owner==0 then
+            for v in pairs(level.get_nearby_vertices(parent:position(),9)) do
+                if parent:position():distance_to(level.vertex_position(v))>3 then node=v break end
+            end
+        end
+        local pos=level.vertex_position(node);pos.y=pos.y+.1
+        local se
+        if owner==0 then se=alife():create(section,pos,node,parent:game_vertex_id())
+        else se=alife():create(section,pos,node,parent:game_vertex_id(),owner) end
+        assert(se and se.parent_id==(owner==0 and 65535 or owner))
+        record("new gear "..se.id)
+    elseif cmd=="clear_kit_ammo" then
+        local items={}
+        db.actor:iterate_inventory(function(_,obj)
+            if obj:section()==arg then items[#items+1]=obj:id() end
+        end,db.actor)
+        for _,local_id in ipairs(items) do alife():release(assert(alife():object(local_id)),true) end
+        record("cleared kit boxes "..#items)
+    elseif cmd=="convert_mp5" then
+        local obj=assert(level.object_by_id(id))
+        assert(obj:section()=="wpn_mp5")
+        local previous=inventory_upgrades.force_upgrade
+        inventory_upgrades.force_upgrade=true
+        local ok,reason=pcall(function()
+            assert(obj:install_upgrade("up_fiftha_mp5"),"MP5 conversion prerequisite")
+            assert(obj:install_upgrade("up_fifthc_mp5"),"MP5 conversion")
+        end)
+        inventory_upgrades.force_upgrade=previous
+        assert(ok,reason)
+        assert(obj:has_upgrade("up_fifthc_mp5"))
+    elseif cmd=="mark_gear" then
+        local item=assert(level.object_by_id(id))
+        item:set_condition(.375)
+        if IsWeapon(item) then item:set_ammo_elapsed(3)
+        elseif IsAmmo(item) then item:ammo_set_count(7) end
+    elseif cmd=="deposit_gear" then
+        local item,owner=arg:match("^(%d+) (%d+)$")
+        local obj=assert(level.object_by_id(tonumber(item)))
+        local target=assert(level.object_by_id(tonumber(owner)))
+        assert(obj:parent() and obj:parent():id()==db.actor:id())
+        db.actor:transfer_item(obj,target)
+    elseif cmd=="drop_gear" then
+        local item=assert(level.object_by_id(id))
+        assert(item:parent() and item:parent():id()==db.actor:id())
+        db.actor:drop_item(item)
+    elseif cmd=="gear_objects" then
+        for i=1,65534 do
+            local obj=level.object_by_id(i)
+            if obj and obj:section()==arg then
+                local parent=obj:parent()
+                local p=obj:position()
+                local ammo=IsWeapon(obj) and obj:get_ammo_in_magazine() or (IsAmmo(obj) and obj:ammo_get_count() or -1)
+                record(string.format("worldgear %d parent=%d wear=%.4f ammo=%d pos=%.3f %.3f %.3f",
+                    i,parent and parent:id() or -1,obj:condition(),ammo,p.x,p.y,p.z))
+            end
+        end
+    elseif cmd=="add_gear" then
+        local owner,section=arg:match("^(%d+) ([%w_]+)$")
+        local npc=assert(level.object_by_id(tonumber(owner)))
+        assert(IsStalker(npc))
+        local se=assert(alife():create(section,npc:position(),npc:level_vertex_id(),npc:game_vertex_id(),npc:id()))
+        record("child "..se.id)
+    elseif cmd=="seed_offline_medkit" then
+        local owner=assert(alife():object(id))
+        assert(not level.object_by_id(id))
+        local se=assert(alife():create("medkit",owner.position,owner.m_level_vertex_id,owner.m_game_vertex_id,id))
+        record("child "..se.id)
+    elseif cmd=="wear_offline_gun" then
+        assert(not level.object_by_id(id))
+        local weapon=assert(alife():object(id))
+        weapon.condition=.421875
+        weapon:set_ammo_elapsed(2)
+        record(string.format("offline gun %.4f %d",weapon.condition,weapon:get_ammo_elapsed()))
+    elseif cmd=="wear_offline_item" then
+        assert(not level.object_by_id(id))
+        local item=assert(alife():object(id))
+        item.condition=.625
+        assert(math.abs(item.condition-.625)<.0001)
+    elseif cmd=="gun_contents" then
+        local gun=assert(level.object_by_id(id))
+        record(string.format("gun contents %.4f %d",gun:condition(),gun:get_ammo_in_magazine()))
+    elseif cmd=="npc_binder" then
+        local entry=assert(db.storage[id])
+        assert(entry.object and entry.object:id()==id and IsStalker(entry.object))
+        record("npc binder mirror="..tostring(entry.coop_stalker_mirror==true)..
+            " planner="..tostring(entry.state_mgr~=nil or entry.move_mgr~=nil))
+    elseif cmd=="wound_npc" then
+        local npc=assert(level.object_by_id(id));assert(IsStalker(npc) and npc:alive())
+        npc:set_health_ex(.68)
+    elseif cmd=="corpse_geometry" then
+        local npc=assert(level.object_by_id(id))
+        local pos=npc:position()
+        local bone=npc:bone_position("bip01_spine")
+        local root=npc:get_physics_shell():get_element_by_order(0):global_transform().c
+        record(string.format("corpse root=%.2f %.2f %.2f bone=%.2f %.2f %.2f physics=%.2f %.2f %.2f",
+            pos.x,pos.y,pos.z,bone.x,bone.y,bone.z,root.x,root.y,root.z))
+    elseif cmd=="npc_vitals" then
+        assert(level.present() and db.actor,"session left level")
+        local npc=assert(level.object_by_id(id))
+        local p=npc:position()
+        local shell=npc:get_physics_shell()
+        record(string.format("npc health=%.5f alive=%s shell=%d at %.2f %.2f %.2f",npc.health,
+            tostring(npc:alive()),shell and shell:get_elements_number() or 0,p.x,p.y,p.z))
+    elseif cmd=="observe_mutant" then
+        assert(level.object_by_id(id))
+        local file=assert(io.open(path("motion.txt"),"w"));file:close()
+        observation={id=id,start=time_global(),last=0}
+    elseif cmd=="view_npc" or cmd=="view_mutant" then
+        assert(level.present() and db.actor,"session left level")
+        local npc=assert(level.object_by_id(id))
+        assert((cmd=="view_mutant" or IsStalker(npc)) and npc:alive())
+        local p=npc:position()
+        local left=npc:bone_position(cmd=="view_mutant" and "bip01_l_foot" or "bip01_l_hand")
+        local right=npc:bone_position(cmd=="view_mutant" and "bip01_r_foot" or "bip01_r_hand")
+        local head=npc:bone_position("bip01_head")
+        record(string.format("stalker %d pos %.3f %.3f %.3f bones %.3f %.3f %.3f",id,p.x,p.y,p.z,
+            left:distance_to(right),left:distance_to(head),right:distance_to(head)))
+    elseif cmd=="move_npc" then
+        local npc=assert(level.object_by_id(id))
+        local from=npc:position()
+        local best,dist
+        for vertex in pairs(level.get_nearby_vertices(from,7)) do
+            local pos=level.vertex_position(vertex)
+            local d=from:distance_to(pos)
+            if d>3.5 and d<6 and (not dist or d<dist) then best,dist=pos,d end
+        end
+        npc:set_npc_position(assert(best))
+    elseif cmd=="find_npc" then
+        local nearest,dist
+        for _,entry in pairs(db.storage) do
+            local npc=entry.object
+            if npc and IsStalker(npc) and npc:id()~=db.actor:id() and npc:alive() and not npc:deadbody_closed_status() then
+                local d=npc:position():distance_to(db.actor:position())
+                if not dist or d<dist then nearest,dist=npc,d end
+            end
+        end
+        test_npc=assert(nearest):id()
+        record("owner "..test_npc)
+    elseif cmd=="kill_npc" then
+        local npc=assert(level.object_by_id(test_npc))
+        npc:kill(npc)
+    elseif cmd=="lock_corpse" or cmd=="unlock_corpse" then
+        local npc=assert(level.object_by_id(test_npc))
+        local locked=cmd=="lock_corpse"
+        if IsInvbox(npc) then
+            assert(npc:inv_box_closed(locked,""))
+            assert(npc:inv_box_closed_status()==locked)
+        else
+            npc:deadbody_closed(locked)
+            assert(npc:deadbody_closed_status()==locked)
+        end
+    elseif cmd=="readonly" or cmd=="writable" then
+        local box=assert(level.object_by_id(test_npc))
+        assert(box:inv_box_can_take(cmd=="writable"))
+        assert(box:inv_box_can_take_status()==(cmd=="writable"))
+    elseif cmd=="seed_bag" then
+        local npc=assert(level.object_by_id(test_npc))
+        local se=assert(alife():create(medical_section,npc:position(),level.vertex_id(npc:position()),db.actor:game_vertex_id(),test_npc))
+        record("child "..se.id.." alive="..tostring(not IsInvbox(npc) and npc:alive()))
+    elseif cmd=="take_pair" then
+        for value in arg:gmatch("%d+") do db.actor:take_item(assert(level.object_by_id(tonumber(value)))) end
+    elseif cmd=="face_body" or cmd=="look_body" then
+        local body,side=arg:match("^(%d+)%s*(%d*)$")
+        local npc=assert(level.object_by_id(tonumber(body)))
+        local point=IsInvbox(npc) and npc:center(false) or npc:bone_position("bip01_spine")
+        if cmd=="face_body" then
+            local angle=(tonumber(side) or 0)*math.pi/4
+            local pos=level.vertex_position(level.vertex_id(point))
+            pos.x=point.x+.55*math.cos(angle)
+            pos.z=point.z+.55*math.sin(angle)
+            pos.y=pos.y+.12
+            db.actor:set_actor_position(pos,false,false)
+        end
+        db.actor:actor_look_at_point(point)
+        local cam=device().cam_pos
+        record(string.format("corpse query body=%d bone=%.2f %.2f %.2f camera=%.2f %.2f %.2f",
+            npc:id(),point.x,point.y,point.z,cam.x,cam.y,cam.z))
+    elseif cmd=="aim" then
+        local target=level.get_target_obj()
+        record("aim "..tostring(target and target:id()))
+        if target then record(string.format("target distance=%.4f",level.get_target_dist())) end
+        if target and IsStalker(target) then
+            record(string.format("body distance=%.3f alive=%s closed=%s death_time=%s clock=%s",
+                level.get_target_dist(),tostring(target:alive()),tostring(target:deadbody_closed_status()),tostring(target:death_time()),tostring(time_global())))
+        end
+    elseif cmd=="use" then
+        local dik=bind_to_dik(key_bindings.kUSE)
+        level.press_action(dik)
+        level.release_action(dik)
+    elseif cmd=="take_all" then
+        local gui=assert(ui_inventory.GUI)
+        assert(gui:IsShown() and gui.mode=="loot")
+        gui:LMode_TakeAll()
+    elseif cmd=="put_marked" then
+        local gui=assert(ui_inventory.GUI)
+        assert(gui:IsShown() and gui.mode=="loot")
+        local items={}
+        db.actor:iterate_inventory(function(_,obj)
+            if obj:section()==medical_section and math.abs(obj:condition()-.375)<.00001 then items[#items+1]=obj end
+            return false
+        end,db.actor)
+        assert(#items>=id)
+        for i=1,id do
+            assert(gui.CC.actor_bag:GetCell_ID(items[i]:id()) and gui:Cond_Move(items[i],"actor_bag"))
+            gui:Action_Move(items[i],"actor_bag")
+        end
+    elseif cmd=="corpse_marked" then
+        local count=0
+        local storage=assert(level.object_by_id(id))
+        local function count_item(_,obj)
+            if obj:section()==medical_section then record(string.format("corpse item %d uses=%d condition=%.4f",obj:id(),obj:get_remaining_uses(),obj:condition())) end
+            if obj:section()==medical_section and obj:get_remaining_uses()==1 and math.abs(obj:condition()-.375)<.00001 then
+                count=count+1
+            end
+            return false
+        end
+        if IsInvbox(storage) then storage:iterate_inventory_box(count_item,storage)
+        else storage:iterate_inventory(count_item,storage) end
+        record("stored="..count)
+    elseif cmd=="menu" then
+        local gui=ui_inventory.GUI
+        record("menu shown="..tostring(gui~=nil and gui:IsShown() and gui.mode=="loot"))
+        if gui and gui:IsShown() and gui.mode=="loot" and id then
+            record("corpse cell="..tostring(gui.CC.npc_bag:GetCell_ID(id)~=nil))
+        end
+    elseif cmd=="approach" or cmd=="far" then
+        local obj=assert(level.object_by_id(id))
+        local pos=obj:position()
+        if cmd=="approach" and (IsStalker(obj) or IsInvbox(obj)) then
+            local best,score
+            for vertex in pairs(level.get_nearby_vertices(pos,3)) do
+                local candidate=level.vertex_position(vertex)
+                local distance=pos:distance_to(candidate)
+                if distance>=1.15 and distance<1.85 and (not score or distance<score) then
+                    best,score=candidate,distance
+                end
+            end
+            pos=assert(best,"no nearby walkable point outside the body")
+        else
+            pos.x=pos.x+(cmd=="far" and 7 or .15)
+        end
+        pos.y=pos.y+.12
+        db.actor:set_actor_position(pos,false,false)
+    elseif cmd=="take" then
+        db.actor:take_item(assert(level.object_by_id(id)))
+    elseif cmd=="inspect" then
+        assert(level.present() and db.actor,"session left level")
+        local obj=level.object_by_id(id)
+        local se=alife():object(id)
+        record(string.format("inspect %d runtime=%s server=%s parent=%s",id,tostring(obj~=nil),tostring(se~=nil),tostring(se and se.parent_id)))
+        record(string.format("identity native=%s persistent=%s mirror=%s",obj and obj:section() or "nil",
+            se and se:section_name() or "nil",tostring(coop.is_mirror_object(id))))
+    elseif cmd=="drop_marked" then
+        local selected
+        db.actor:iterate_inventory(function(_,item)
+            if item:section()==medical_section and math.abs(item:condition()-.375)<.00001 then selected=item end
+            return false
+        end,db.actor)
+        db.actor:drop_item(assert(selected))
+    elseif cmd=="reserved_item" then
+        local item
+        db.actor:iterate_inventory(function(_,obj)
+            if coop.item_return_pending(obj:id()) then item=obj end
+            return false
+        end,db.actor)
+        assert(item and item:parent():id()==db.actor:id())
+        local local_id=item:id()
+        item:set_condition(.05)
+        item:set_remaining_uses(0)
+        alife():release(assert(alife():object(local_id)),true)
+        assert(item:get_remaining_uses()==1 and math.abs(item:condition()-.375)<.00001)
+        assert(alife():object(local_id) and level.object_by_id(local_id):parent():id()==db.actor:id())
+    elseif cmd=="world_medkit" then
+        local obj=level.object_by_id(id)
+        if obj and obj:section()==medical_section then
+            record(string.format("ground=%s uses=%d condition=%.3f",tostring(obj:parent()==nil),
+                obj:get_remaining_uses(),obj:condition()))
+        end
+    elseif cmd=="bag" then
+        local count,marked=0,0
+        db.actor:iterate_inventory(function(owner,item)
+            if item:section()==medical_section then
+                count=count+1
+                if item:get_remaining_uses()==1 and math.abs(item:condition()-.375)<.00001 then marked=marked+1 end
+            end
+            return false
+        end,db.actor)
+        record(string.format("bag count=%d marked=%d",count,marked))
+    else error("unknown test action "..tostring(cmd)) end
+end
+function tick()
+    if not enabled or busy then return end
+    if anchored_target and level.present() then
+        local target=level.object_by_id(anchored_target.id)
+        if not target or not target:alive() then anchored_target=nil
+        elseif target:position():distance_to(anchored_target.position)>.25 then
+            target:set_npc_position(anchored_target.position)
+        end
+    end
+    if perf_capture then capture_perf_frame();return end
+    if root_capture then capture_root_frame();return end
+    observe_mutant()
+    local f=io.open(path("step.txt"),"r")
+    if not f then return end
+    local line=f:read("*l")
+    f:close()
+    if not line or line=="" then return end
+    if line=="new_dialog" and (not active_form or not active_form.ShowFactionUI) then return end
+    if line=="new_confirm" and (not active_form or not active_form.OnStartGame) then return end
+    busy=true
+    f=assert(io.open(path("step.txt"),"w"));f:close()
+    local ok,problem=pcall(act,line)
+    record((ok and "done " or "failed ")..line..(ok and "" or " "..tostring(problem)))
+    busy=false
+end
+function menu_tick(form)
+    active_form=form
+    tick()
+    active_form=nil
+end
+function on_game_start()
+    if not enabled then return end
+    RegisterScriptCallback("actor_on_update",tick)
+    RegisterScriptCallback("imgui_on_render",tick)
+    RegisterScriptCallback("on_loading_screen_dismissed",function() device():pause(false);tick() end)
+end

@@ -1,0 +1,36 @@
+-- Presentation and corpse inventory for a host-owned online stalker.
+-- The host runs xr_motivator and publishes the resulting actions.
+function bind(obj)
+    obj:bind_object(stalker_mirror_binder(obj))
+end
+
+class "stalker_mirror_binder" (object_binder)
+
+function stalker_mirror_binder:__init(obj) super(obj)
+end
+
+function stalker_mirror_binder:reinit()
+    object_binder.reinit(self)
+    self.storage = { coop_stalker_mirror = true }
+    db.storage[self.object:id()] = self.storage
+    self.object:enable_vision(false)
+end
+
+function stalker_mirror_binder:net_spawn(server)
+    if not object_binder.net_spawn(self, server) then return false end
+    db.add_obj(self.object)
+    self.registered = true
+    return true
+end
+
+function stalker_mirror_binder:net_destroy()
+    local id = self.object:id()
+    if db.storage[id] == self.storage then
+        if self.registered then
+            db.del_obj(self.object)
+        else
+            db.storage[id] = nil
+        end
+    end
+    object_binder.net_destroy(self)
+end

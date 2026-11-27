@@ -1,0 +1,6 @@
+PASS silent peer released after 10.00s
+PASS partial frame EOF bytes=1, subsequent join succeeds
+PASS partial frame EOF bytes=3, subsequent join succeeds
+PASS partial frame EOF bytes=5, subsequent join succeeds
+PASS late Join after bad Hello preserves Refuse; subsequent join succeeds
+DONE five actual-game fault scenarios

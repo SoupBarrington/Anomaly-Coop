@@ -1,0 +1,63 @@
+b12-journal.cpp
+PASS B1.2 journal: 193 checks
+b12-checkpoint.cpp
+PASS B1.2 checkpoint: 147 checks
+b12-bundle.cpp
+PASS snapshot bundle: 614 checks
+b12-medkit.cpp
+PASS B1.2 medkit native capture: 339 checks
+b12-pose-budget.cpp
+PASS pose budget: objects=1 duration_ms=60000 sequence=858 retained=858 cursor=valid
+PASS pose budget: objects=10 duration_ms=60000 sequence=8580 retained=4096 cursor=resnapshot
+b12-baseline.cpp
+PASS selected baseline: 323 checks
+b12-capture-boundary.cpp
+PASS capture boundary: 26 checks
+b12-save-callback.cpp
+PASS native save callback faults: 16 checks
+b12-native-roundtrip.cpp
+PASS native roundtrip sources: 23 checks
+b12-initial-scalars.cpp
+PASS native initial scalar restore: 49 checks
+b12-initial-poses.cpp
+PASS native initial root pose and tail restore: 107 checks
+b12-bootstrap-tail.cpp
+PASS bootstrap journal tail: 67 checks
+b12-journal-transfer.cpp
+PASS journal range transfer: 1589 checks
+b12-selected-replay.cpp
+PASS selected replay planner: 574 checks
+b12-journal-window.cpp
+PASS journal continuation windows: 429 checks
+b12-window-replay.cpp
+PASS window receive and accumulated replay: 2071 checks
+b12-window-native.cpp
+PASS native window session bridge: 39 checks
+b12-root-writer.cpp
+PASS native root writer ordering/rejection: 11 checks
+b12-packet-load.cpp
+PASS native packet loading replaces dirty count and preserves message header
+b12-root-removal.cpp
+PASS native deferred root removal: 56 checks
+b12-death-plan.cpp
+PASS opt-in dog death transition plan: 110 checks
+b12-mirror-death.cpp
+PASS native mirror death helper: 33 checks
+b12-parent-plan.cpp
+PASS common medkit parent plan: 49 checks
+b12-mirror-registration.cpp
+PASS native mirror registration: ordering, rejection, rollback
+b12-import-id.cpp
+PASS native ID pool: allocation, reservation, exhaustion, reuse, reset
+b12-server-insert.cpp
+PASS native server insertion: bound ownership, invalid inputs, no partial writes
+b12-selected-spawn.cpp
+PASS selected spawn descriptor/admission/bundle: 3182 checks
+b12-parent-event.cpp
+PASS full parent event/window/bindings: 423 checks
+b12-parent-runtime.cpp
+PASS native parent runtime: 52 checks
+b12-parent-queue.cpp
+PASS ordered parent commit queue: 120 checks
+b12-parent-dispatch.cpp
+PASS native parent event dispatch: 34 checks

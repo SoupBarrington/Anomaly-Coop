@@ -1,4 +1,80 @@
+**22 ноября 2026.** Завершён B1 для двух игроков на одной карте, protocol=69. Следующий этап по плану — B2. Результаты и сценарии регрессии собраны в [журнале B1](b1-progress.md).
+
+20 ноября: [составной перенос — очередь подключена к runtime](b12-parent-runtime-queue-report.md). Receipt перед Level OnEvent и полный захват после callbacks сохраняют reject→take, даже если server parent уже изменён второй раз. Сборка и probe.transfer() установлены в три копии; protocol=16 прежний. B1.2 6108 checks + 2 сценария, B0 103 группы, B1.1 PASS. Игровая приёмка между двумя NPC ожидается; same-life scalar callbacks во время pending, Common↔Personal и новые/удалённые lives остаются ограничениями.
+
+20 ноября: [очередь завершения составного переноса](b12-parent-queue-report.md) готова отдельным компонентом. Сохраняет каждый server commit, промежуточную позу и порядок runtime-завершений; bounded pending/timeout, stale tickets и append failure проверены. 110 новых checks, полный B1.2 — 6058 PASS + 2 сценария. Exe/protocol=16 прежние. Далее подключение очереди к завершению игровых ownership handlers; составной перенос в игре пока не включён.
+
+20 ноября, 04:10: [полный Parent для общей medkit](b12-parent-delivery-report.md) принят в сценарии отдельных drop/take, protocol=16. Видимость на открытой земле подтверждена пользователем; два Parent и все 8 live-окон совпали capture/apply/ACK до head11, ошибок нет. B1.2 остаётся открытым: составные host-переносы, новые/удалённые lives и дальнейшее расширение синхронизации.
+
+20 ноября: [полный Parent event и применение общей medkit](b12-parent-delivery-report.md), protocol=16. 94-байтное событие с previous/новым owner, состоянием, позой/nav; ordered CJR2 replay, узкий inventory/physics writer и readback до ACK. B1.2 5947 checks + 2 сценария, B0 103 группы, B1.1 PASS. Сборка установлена в три копии; игровая приёмка ожидается. Common↔Personal и несколько незавершённых host-parent commits одной жизни остаются ограничениями; optional probe для отдельных drop/take установлен.
+
+20 ноября: [план смены владельца общей medkit](b12-parent-plan-report.md) готов отдельно от runtime. Проверяет текущий common catalog/жизни/owner capability/циклы; выброс требует авторитетную позу, личные домены явно отклоняются. 49 новых checks, B1.2 всего 5484 PASS + 2 сценария. Exe/protocol=15 прежние. Далее полный parent-переход с позой и ordered replay/runtime, без молчаливого ACK RegistryParent.
+
+20 ноября, 03:29: [mirror death, protocol=15](b12-mirror-death-report.md) принят. В логе один переход смерти в after561/head566 и ещё 20 успешных диапазонов после него; всего 278 capture/apply/ACK совпали до head593, ошибок нет. Полный сценарий подтверждён пользователем; rejoin к трупу/solo save-load в доступных логах отдельно не представлены. Далее parent/новые lives/создание-удаление, сглаживание остаётся отдельно.
+
+20 ноября, 03:21: [смерть dog_weak и локальный corpse shell, protocol=15](b12-mirror-death-report.md) подключены и установлены в три копии. Narrow mirror writer без штатных Die/Lua/отношений, preflight всех целей, physical readback до ACK. B1.2 5435 checks + 2 сценария, B0 102 группы, B1.1 PASS; сборка exit=0. Игровая приёмка ragdoll ожидается; полный loot/костная поза/создание новых lives ещё не поддержаны.
+
+20 ноября: [план перехода dog_weak в смерть](b12-death-plan-report.md) готов в отдельном opt-in режиме. Одно действие на life, порядок sequence, at_death отдельно от финальной позы; конфликт временных отметок/незавершённая смерть отвергаются. 106 новых checks, B1.2 всего 5390 PASS + 2 сценария. Runtime остаётся StableOnly, exe/protocol=14 прежние. Далее узкий mirror death writer/физика без повторных world callbacks, затем сборка и игровая приёмка.
+
+20 ноября, 03:11: [CJR2 в InMap, protocol=14](b12-cjr2-session-report.md) принят. Snapshot1/base129: 775 диапазонов до head1347; snapshot2/base1378: 37 до head1500. Capture/apply/ACK совпали, цепочки непрерывны, 810 live-диапазонов, ошибок нет. Пользователь видит повторение движения, но оно дёрганное: интерполяция ещё не реализована. Далее lifecycle/parent/классификация и представление; B1.2 остаётся открытым.
+
+20 ноября, 03:04: [CJR2 подключён к bootstrap и InMap, protocol=14](b12-cjr2-session-report.md), установлен в три копии. Курсор сохраняется после входа, следующие диапазоны идут от applied ACK; bounded transfer/30-секундный timeout, накопленное состояние/readback. B0 101 группа PASS, B1.2 5284 checks + 2 сценария, B1.1 PASS, сборка exit=0. Игровая приёмка ожидается. Поддержаны State существующих dog_weak/medkit; lifecycle/parent/unknown life явно отклоняются, анимации/B2 не включены.
+
+20 ноября: [приём CJR2 и накопленное применение](b12-window-replay-report.md) готовы отдельно от session. Каждый диапазон продолжает подтверждённые строки прошлого head; повтор/пропуск отвергаются до writer, ошибка readback не двигает applied. Новый стенд 898 checks + 12 native bridge, B1.2 всего 5249 PASS + 2 сценария. Exe/protocol=13 прежние; далее подключение CJR2 к session/runtime и игровой прогон после новой сборки.
+
+20 ноября: [CJR2 и курсор последовательных диапазонов](b12-journal-window-report.md) готовы отдельно от runtime. Исходный checkpoint сохраняется, after/head отделены от base; новый диапазон разрешён после точного sent→applied ACK. 429 новых проверок, B1.2 всего 4339 PASS + 2 сценария. Exe/protocol=13 прежние, игровая проверка не нужна. Далее приём/накопленное состояние planner и подключение к session; непрерывная передача пока не включена.
+
+20 ноября, 02:44: [первый хвост и applied ACK, protocol=13](b12-tail-apply-report.md) приняты. Два входа: snapshot1/base128/head266/138 записей и snapshot2/base792/head865/73 записи совпали у host capture, client applied и host ACK; changed=1, verified=1. При release осталась ещё одна запись после каждого head (267/866): непрерывная догонка — следующий подшаг. Ошибок применения/входа нет; одиночный save/load подтверждён пользователем. B1.2.2 открыт.
+
+20 ноября: [применение первого хвоста, protocol=13](b12-tail-apply-report.md) подключено к runtime. Сначала полный preflight selected/scalars/physics, затем запись/readback и отдельный applied ACK; хост двигает sent/applied курсор. Native B1.2 3910 checks PASS + 2 сценария, B0 98 групп PASS, B1.1 PASS; полная сборка exit=0. Установлено в три копии в 02:19, игровая приёмка ожидается. Передаётся один фиксированный диапазон; дальнейший suffix/lifecycle и непрерывная синхронизация ещё не готовы, B1.2.2 открыт.
+
+20 ноября: [план применения selected State-записей](b12-selected-replay-report.md) готов отдельно от runtime: позы/health/uses/condition/death clocks, строгие sequence и проверка всего диапазона; неподдержанные lifecycle/registry/unknown-life отклоняются без частичного результата. 574 новых checks + 2 native writer→planner, B1.2 всего 3859 PASS + 2 сценария. Exe/protocol=12 прежние, игровая проверка не нужна. Далее runtime-применение и applied ACK; B1.2.2 открыт.
+
+20 ноября, 02:02: [доставка CJR1, protocol=12](b12-tail-wire-report.md) принята. Host/client совпали: snapshot1/base61/head207/146 записей и snapshot2/base443/head515/72 записи, verified=1/applied=0. Квитанции подтверждены, retained=1; после каждого head ещё одна запись осталась за диапазоном. Два входа/выгрузки без ошибок. Далее применение и applied ACK/дальнейшая догонка; B1.2.2 открыт.
+
+20 ноября, 01:57: [CJR1 подключён к сессии, protocol=12](b12-tail-wire-report.md), установлен в три копии. После WORLD_LOADED передаются head/диапазон/CRC, клиент возвращает квитанцию received (не applied), затем продолжает вход. B1.2 3283 checks + 2 сценария, B0 95 групп, B1.1 PASS; сборка exit=0. Приёмка ожидается, replay/common_world пока выключены; B1.2.2 открыт.
+
+20 ноября: [CJR1 и приёмник хвоста](b12-journal-transfer-report.md) реализованы отдельно: точный checkpoint/base/head, непрерывные sequence, ограниченные фрагменты/CRC, terminal failure, без sent/applied ACK. 1561 новых checks; B1.2 всего 3280 PASS + 2 сценария. Session/exe/protocol=11 прежние, игровой прогон не нужен. Далее подключение транспорта CJR1; B1.2.2 открыт.
+
+20 ноября, 01:43: [курсор bootstrap-журнала](b12-bootstrap-tail-report.md) принят. Snapshot/base 1/163→head304 и 2/677→head755: retained=1/replayed=0, соответственно 141 и 78 записей после снимка. Оба входа/выгрузки успешны, scalar/pose/bindings/materialization полные, ошибок нет. Далее интеграционная сверка и доставка хвоста; B1.2.2 открыт, common_world=0.
+
+20 ноября, 01:40: [курсор журнала во время bootstrap](b12-bootstrap-tail-report.md) установлен в три копии. Точный snapshot/base закрепляется до WORLD_BEGIN, потеря хвоста прерывает вход; отмена/завершение снимают курсор без ACK (replayed=0). B1.2 1719 checks + 2 сценария, B0 92 группы, B1.1 PASS; сборка exit=0. Приёмка ожидается, protocol=11/common_world=0, B1.2.2 открыт.
+
+20 ноября, 01:34: [начальное здоровье](b12-initial-health-report.md) принято. Оба входа с раненой dog_weak health=0.248191 и мёртвой: scalar/pose verified=1, health_restored=0 (native load уже совпал), bindings/materialization полные, два welcome/unload, ошибок нет. Далее согласованность checkpoint и удержание хвоста журнала; B1.2.2 открыт.
+
+20 ноября, 01:26: [начальное здоровье dog_weak](b12-initial-health-report.md) установлено в три копии. Health восстанавливается в runtime/server только внутри совпадающего состояния жизни; смена dead и transient health<=0/dead=0 отклоняются до записи, проверен killer invariant. B1.2 1679 checks + 2 сценария, B0 89 групп, B1.1 PASS; сборка exit=0. Приёмка ожидается. Protocol=11/full_applied=0, B1.2.2 открыт.
+
+20 ноября, 01:17: [начальные позы](b12-initial-poses-report.md) приняты. Четыре входа; последние два подтверждают roots=3/characters=1/shells=2/verified=1 (живая dog_weak, труп, корневая medkit). Scalar/bindings/materialization успешны, четыре welcome/unload, ошибок нет. Далее поддерживаемость selected health/dead и согласованность checkpoint; полный ragdoll/поток движения/хвост журнала впереди, B1.2.2 открыт.
+
+20 ноября, 01:13: [начальные root-позы через физику](b12-initial-poses-report.md) установлены в три копии. Живые dog_weak перемещаются через controller, тела/корневые medkit через shell; предварительная проверка всего набора и readback до WORLD_LOADED. 1654 B1.2 checks + 2 сценария, 89 групп B0, B1.1 PASS; сборка exit=0. Приёмка ожидается. Protocol=11, full_applied=0; поток движения/полный ragdoll не включены, B1.2.2 открыт.
+
+20 ноября, 01:05: [начальные scalar-поля](b12-initial-scalars-report.md) приняты. Оба входа: preflight=1/verified=1/rows=5/items=3/dead=1/scalar_applied=1/full_applied=0; bindings/materialization полные, два welcome/unload. В начале connect 10061, затем успешные входы; ошибок восстановления нет. Далее начальные позы с согласованием физики; B1.2.2 открыт.
+
+19 ноября, 23:35: [проверка набора и начальное восстановление scalar-полей](b12-initial-scalars-report.md) установлены в три копии. Medkit uses/condition и game_death уже мёртвой dog_weak применяются до WORLD_LOADED, с повторным чтением; pose/local clock не меняются, full_applied=0. B1.2 1610 checks + 2 сценария PASS, B0 88 групп PASS, B1.1 PASS; сборка exit=0. Игровая приёмка ожидается, protocol=11, B1.2.2 открыт.
+
+19 ноября, 23:10: [сравнение загруженного runtime](b12-load-compare-report.md) принято. Оба входа: rows=read=5/unresolved=0 (две dog_weak, три medkit); совпали health/death/uses/condition, различаются две позы и оба clock мёртвой собаки. Bindings/materialization полные, два welcome/unload, ошибок нет. Далее разбор pose/death clocks и начальное применение CSB2; B1.2.2 открыт, applied=0.
+
+19 ноября, 23:05: [сравнение CSB2 с загруженным runtime](b12-load-compare-report.md) установлено в три копии (protocol=11). После bindings, до WORLD_LOADED клиент пишет load_compare без изменения состояния. 1537 checks + 2 сценария бюджета, порядок вызова, 87 групп B0 и B1.1 PASS; сборка exit=0. Игровая приёмка ожидается; B1.2.2 открыт, applied=0/atomic=0/common_world=0.
+
+19 ноября, 22:57: [protocol11 CWB1/CSB2](b12-wire-report.md) принят. Клиент подтвердил verified=1/bundle_rx complete=1 для snapshot=1→2/base=0, 307 bytes; оба совпадают с host checkpoint. Bindings/materialization полные, ошибок нет. Далее native/Lua load roundtrip и точка начального применения; B1.2.2 открыт, common_world=0/atomic=0/applied=0.
+
+19 ноября: [CWB1/CSB2 передаются клиенту, protocol=11](b12-wire-report.md). Четыре части проверяются до установки мира; bundle_rx complete=1/applied=0. 1513 native PASS + 2 сценария бюджета, 87 групп Winsock session PASS, B1.1 PASS, сборка exit=0. Игровая приёмка ожидается; common_world=0/atomic=0, импорт ещё не включён.
+
 # Сеть
+
+Текущая сборка: этап 5, протокол 4; смерть замораживает реплику и сохраняет сессию выжившего. [Отчёт и хеш](stage5-report.md), [контракт](stage5-protocol.md). Игровая приёмка подтверждена пользователем 13 ноября; тот же прогон закрыл A6 ([итог](slice-a-acceptance.md)). Записи A4 ниже исторические.
+
+Актуальная сборка 13 ноября: этап 4, протокол 3, отдельная видимая реплика; игровая приёмка ожидается. [Результаты и хеш](stage4-report.md), [провод и жизненный цикл](stage4-protocol.md). Описания этапов 2/3 ниже сохранены как история.
+
+Текущий провод — протокол 2 из [stage3-protocol.md](stage3-protocol.md): TCP `5447`, кадр `u16` длины тела и `u16` типа, сообщения `Hello`, `Join`, `Welcome`, `Refuse`, `Pose`, `Died`, `Leave`, `SessionClose`, `IdReady`. Команды: `host`, `join <ipv4> [port]`, `leave`, `status`. Join содержит 8 КиБ занятости id, Welcome предлагает пару object id, IdReady подтверждает резерв в обе стороны. Тела на уровне ещё нет. Нижний раздел «Снятый мод» в текущем движке не действует.
+
+13 ноября: усилен транспорт этапа 2. Подключение и рукопожатие имеют общий таймаут 10 секунд реального времени, независимо от игровых часов. Тишина в живой сессии не считается выходом. Последний кадр дописывается, затем закрывается отправка и дочитывается вход; закрытие ограничено 1 секундой. Во время этого закрытия `status` может показать `Leaving`. При завершении процесса ожидания следующего кадра нет, отправка остаётся best effort.
+
+В `Hosting`/`Joining` загрузка и переход разрешены, но отменяют сессию старой карты; в `InMap` они по-прежнему отклоняются. Изменение имени карты вне этих путей также закрывает сессию. Этап 3 по-прежнему не создаёт тело и не применяет Pose/Died.
+
+Проверки: `test-stage3.ps1` компилирует актуальный код с оболочкой без графики; `stage3-probe.ps1` проверяет настоящий игровой хост. Примеры: `-Version 1 -Expect protocol`, `-Level wrong -Expect level`, `-FragmentBytes 128`, `-BurstFrames 1000`, `-RejectIds`. Для третьего входа первый probe держать с `-HoldSeconds 30`, второй запускать с `-Expect third`. Неожиданный или неполный ответ даёт exit code 1. Старые stage2-скрипты сохранены для протокола 1 и к текущему exe не применяются. Отчёт: [stage3-report.md](stage3-report.md).
+
+## Снятый мод
 
 Несколько игроков. Хост сессии слушает TCP `5447` и выдаёт id объектов. Карту считает тот, чей запрос на пустую карту хост обработал первым. Остальные на этой карте — зеркала: карту не считают, видны как `CRemoteActor` (настоящий актёр без ввода, с инвентарём-детьми). Поза едет в `MSG_PUPPET` каждые 25 мс на ту же карту: ноги, yaw, торс, mstate, активный предмет, alive/health. Положения онлайн-NPC (точка и угол) идут тем, кто стоит на той же карте.
 

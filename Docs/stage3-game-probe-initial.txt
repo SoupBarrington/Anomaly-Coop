@@ -1,0 +1,10 @@
+Initial stage 3 build: 0E5331ADD9AF7F50F5B915105BC99677239A6760CCF450873D85AD114864BB1D; before SwitchLock follow-up
+PASS InMap player=3 host=1 map=1 map_owner=1 protocol=2 self_replica=301 replica=74
+PASS Leave hold=0 burst=0
+PASS Refuse protocol
+PASS Refuse level
+PASS InMap player=4 host=1 map=1 map_owner=1 protocol=2 self_replica=309 replica=308
+PASS Leave hold=0 burst=0
+PASS InMap player=5 host=1 map=1 map_owner=1 protocol=2 self_replica=322 replica=310
+PASS Leave hold=0 burst=1000
+PASS taken_id rejection self_replica=332 replica=325

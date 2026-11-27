@@ -1,0 +1,194 @@
+-- The corpse binder owns the stock. Only the authority rolls or debits it.
+local knives = {"wpn_knife","wpn_knife2","wpn_knife3","wpn_knife4","wpn_knife5","wpn_axe","wpn_axe2","wpn_axe3"}
+local wear = {100,75,50,38,25,25,25,25} -- condition in ten-thousandths per part
+local settings = ini_file("items\\settings\\mutant_loot.ltx")
+local decay = settings:r_float_ex("mutant_loot_mod","decay_time") or 7200
+local bonus = ini_sys:r_float_ex("kit_hunt","bonus_mutant_part_chance") or 0
+local current, delivery
+
+local function eligible(section)
+    return #section<=63 and section:match("^[a-z0-9_]+$") and ini_sys:section_exist(section)
+        and ini_sys:line_exist(section,"inv_weight") and ini_sys:line_exist(section,"inv_name")
+end
+local function table_text(t)
+    local list,total={},0
+    for sec,row in pairs(t) do
+        if not eligible(sec) or type(row)~="table" or type(row.count)~="number" or
+            row.count<1 or row.count>128 or row.count%1~=0 then return end
+        total=total+row.count
+        list[#list+1]=sec
+    end
+    if total>128 or #list>32 then return end
+    table.sort(list)
+    for i,sec in ipairs(list) do list[i]=sec.."="..t[sec].count end
+    return table.concat(list,",")
+end
+local function equipped_kit()
+    if ui_options.get("gameplay/general/need_equipped_hkit") then
+        local bag=db.actor:item_in_slot(13)
+        return bag and bag:section()=="kit_hunt" or false
+    end
+    return db.actor:object("kit_hunt")~=nil
+end
+local function authorised(gear,section)
+    return (","..gear..","):find(","..section..",",1,true)~=nil
+end
+local function roll_condition(sec)
+    if not utils_item.is_degradable(nil,sec) then return 100 end
+    if IsItem("part",sec) then return ({50,75,100})[math.random(3)] end
+    return math.random(30,70)
+end
+
+function decide(id,key,gear,tool,part)
+    local idx,condition,kit=tool:match("^(%d):(%d+):([01])$")
+    idx,condition=tonumber(idx),tonumber(condition)
+    local obj=level.object_by_id(id)
+    if not obj or obj:alive() or not db.storage[id] or not knives[idx] or condition<1500 or
+        not authorised(gear,knives[idx]) then return "!" end
+    local sec=obj:section()
+    if idx<=2 and (sec:find("boar",1,true) or sec:find("chimera",1,true) or sec:find("gigant",1,true)) then return "!" end
+    local st=db.storage[id]
+    if st.death_time and game.get_game_time():diffSec(st.death_time)>decay then return "!" end
+    if ui_mutant_loot.GUI and ui_mutant_loot.GUI:IsShown() and ui_mutant_loot.GUI.id==id then return "!" end
+    local stock=load_var(obj,"loot")
+    if se_load_var(id,obj:name(),"looted") or load_var(obj,"looted") then
+        return part=="" and "" or "!"
+    end
+    if not stock then
+        stock={}
+        ui_mutant_loot.loot_mutant(sec,obj:clsid(),stock,nil,true,obj,true)
+        save_var(obj,"loot",stock)
+    end
+    save_var(obj,"coop_harvest_rolled",true)
+    local list=table_text(stock)
+    if not list then return "!" end
+    if part=="" then return list end
+    if not stock[part] or ui_coop_character_create.lookup(key)~="" then return "!" end
+    local granted=part.."="..roll_condition(part)
+    if kit=="1" and authorised(gear,"kit_hunt") and math.random(100)<bonus then
+        granted=granted..","..part.."="..roll_condition(part)
+    end
+    local remaining=condition-wear[idx]
+    local receipt=idx..":"..remaining..":"..granted
+    -- These table writes run on the same game thread as actor and NPC looting.
+    -- No user callbacks or spawns intervene between reservation and debit.
+    if not ui_coop_character_create.store(key,receipt) then return "!" end
+    stock[part].count=stock[part].count-1
+    if stock[part].count==0 then stock[part]=nil end
+    save_var(obj,"loot",stock)
+    if not next(stock) then
+        se_save_var(id,obj:name(),"looted",true)
+        xr_corpse_detection.set_valuable_loot(id,false)
+    end
+    return receipt
+end
+
+function take_npc(obj,npc)
+    local left=load_var(obj,"loot") or {}
+    local taken={}
+    for sec,row in pairs(left) do
+        for i=1,row.count do
+            if not alife_create_item(sec,npc,{cond=roll_condition(sec)/100}) then break end
+            taken[sec]=taken[sec] or {count=0}
+            taken[sec].count=taken[sec].count+1
+            row.count=row.count-1
+        end
+        if row.count==0 then left[sec]=nil end
+    end
+    save_var(obj,"loot",left)
+    return taken
+end
+local function request(obj,part)
+    local blade=db.actor:active_item()
+    if not blade or not item_knife.is_equipped() then
+        actor_menu.set_msg(1,"st_body_knife_needed",3)
+        return false
+    end
+    if blade:condition()<.15 or not item_knife.can_loot(obj:section()) then
+        actor_menu.set_msg(1,blade:condition()<.15 and "st_body_knife_bad" or "st_body_knife_weak",3)
+        return false
+    end
+    for i,sec in ipairs(knives) do
+        if sec==blade:section() then
+            return coop.harvest(obj:id(),i,math.floor(blade:condition()*10000+.5),equipped_kit(),part)
+        end
+    end
+    return false
+end
+function open(obj)
+    if obj:alive() or not coop.is_mirror_object(obj:id()) then return end
+    if request(obj,"") then current={id=obj:id(),queue={}} end
+end
+function stock(id) return current and current.id==id and current.stock end
+function close(id) if current and current.id==id then current=nil end end
+local function next_part()
+    local obj=current and level.object_by_id(current.id)
+    if not obj then current=nil;return end
+    local part=table.remove(current.queue,1) or ""
+    current.wait=request(obj,part)
+    if not current.wait then current.queue={} end
+end
+function take(gui,all)
+    if not current or gui.id~=current.id or current.wait then return end
+    for _,cell in pairs(gui.CC.cell) do
+        if all or cell.flags.selected then current.queue[#current.queue+1]=cell.section end
+    end
+    if #current.queue>0 then next_part() end
+end
+function offer(id,data,refused)
+    if not current or current.id~=id then return true end
+    current.wait=false
+    local gui=ui_mutant_loot.GUI
+    if refused or data=="" then
+        if gui and gui:IsShown() and gui.coop_remote and gui.id==id then gui:Close() end
+        current=nil
+        actor_menu.set_msg(1,"st_body_useless",3)
+    elseif data=="+" then
+        next_part()
+    else
+        local obj=level.object_by_id(id)
+        if not obj or obj:alive() then current=nil;return true end
+        current.stock={}
+        for sec,count in data:gmatch("([a-z0-9_]+)=(%d+)") do
+            if not eligible(sec) then return false end
+            current.stock[sec]={count=tonumber(count)}
+        end
+        if gui and gui:IsShown() and gui.coop_remote and gui.id==id then gui:FillList()
+        else ui_mutant_loot.start(obj) end
+    end
+    return true
+end
+function deliver(parts,blade,remaining)
+    if not db.actor or not knives[blade] then return false end
+    local pending={items={},blade=knives[blade],remaining=remaining/10000}
+    for sec,percent in parts:gmatch("([a-z0-9_]+)=(%d+)") do
+        if not eligible(sec) then return false end
+        local condition=tonumber(percent)/100
+        local se=alife_create_item(sec,db.actor,{cond=condition})
+        if not se or se.parent_id~=db.actor:id() then return false end
+        pending.items[#pending.items+1]={id=se.id,section=sec,condition=condition}
+    end
+    delivery=pending
+    return #pending.items>0
+end
+function verify()
+    if not delivery or not db.actor then return -1 end
+    local owned={}
+    db.actor:iterate_inventory(function(_,obj) owned[obj:id()]=true;return false end,db.actor)
+    for _,part in ipairs(delivery.items) do
+        local se=alife_object(part.id)
+        if not se or se:section_name()~=part.section or se.parent_id~=db.actor:id() then return -1 end
+        local obj=level.object_by_id(part.id)
+        if not obj or not owned[part.id] then return 0 end
+        if utils_item.is_degradable(obj,part.section) and math.abs(obj:condition()-part.condition)>.0001 then
+            obj:set_condition(part.condition)
+            if math.abs(obj:condition()-part.condition)>.0001 then return -1 end
+        end
+    end
+    local knife=db.actor:object(delivery.blade)
+    if knife and knife:condition()>delivery.remaining then knife:set_condition(delivery.remaining) end
+    delivery=nil
+    game_statistics.increment_statistic("field_dressings")
+    xr_sound.set_sound_play(AC_ID,"inv_mutant_loot_animal")
+    return 1
+end

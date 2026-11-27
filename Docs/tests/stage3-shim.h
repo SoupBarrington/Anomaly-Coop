@@ -1,0 +1,71 @@
+// Engine boundary only. Socket calls below remain real Winsock calls.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock.h>
+#include <windows.h>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <cstdarg>
+#include <string>
+#include <vector>
+#include <stdexcept>
+#include <algorithm>
+#include <mutex>
+#include <thread>
+#include <atomic>
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+static const int SD_SEND = 1; // Winsock 1 header used by the engine.
+static std::vector<std::string> test_logs;
+static void Msg(const char* format, ...) {
+    char text[1024]; va_list args; va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args); va_end(args);
+    test_logs.push_back(text);
+}
+#define IC inline
+#define VERIFY(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (0)
+#define R_ASSERT2(condition, message) do { if (!(condition)) throw std::runtime_error(message); } while (0)
+class xrCriticalSection { public: std::recursive_mutex mutex; };
+class xrCriticalSectionGuard {
+    std::lock_guard<std::recursive_mutex> guard;
+public: xrCriticalSectionGuard(xrCriticalSection& lock) : guard(lock.mutex) {}
+};
+#include "coop_id_pool.h"
+struct xrServer { CCoopIDPool pool; CCoopIDPool& CoopIDs() { return pool; } };
+static xrServer test_server;
+static std::string test_level = "l01_escape";
+static void* g_pGameLevel = (void*)1;
+struct TestLevel { xrServer* Server = &test_server; const std::string& name() { return test_level; } };
+static TestLevel& Level() { static TestLevel level; return level; }
+#define xr_strlen strlen
+#define xr_strcmp strcmp
+#define xr_sprintf sprintf_s
+template<size_t N> static void xr_strcpy(char (&dest)[N], const char* src) { strcpy_s(dest, N, src); }
+class IConsole_Command {
+public:
+    using TInfo = char[256];
+    bool bEmptyArgsHandled = false;
+    IConsole_Command(LPCSTR) {}
+    virtual void Execute(LPCSTR) {}
+    virtual void Info(TInfo&) {}
+    void InvalidSyntax() {}
+};
+struct TestConsole { void AddCommand(IConsole_Command*) {} };
+static TestConsole test_console;
+static TestConsole* Console = &test_console;
+void coop_shutdown();
+static DWORD test_clock_offset = 0;
+static DWORD test_tick() { return ::GetTickCount() + test_clock_offset; }
+// Fault injection for otherwise rare partial-send / would-block conditions.
+static bool test_block_send = false;
+static int test_send_limit = 0;
+static int test_send(SOCKET s, const char* data, int size, int flags) {
+    if (test_block_send) { WSASetLastError(WSAEWOULDBLOCK); return SOCKET_ERROR; }
+    int result = ::send(s, data, test_send_limit ? (std::min)(size, test_send_limit) : size, flags);
+    if (test_send_limit && result > 0) test_block_send = true;
+    return result;
+}
+#define GetTickCount test_tick
+#define send test_send

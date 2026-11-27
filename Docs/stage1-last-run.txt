@@ -1,0 +1,24 @@
+﻿stage 1 run 2026-11-12 12:08:44
+smoke=True
+root=E:\utor dwnlds\Anomaly
+Game exe=26560512 D2CF33738D511A901E4EB0AECE4FAF9DB599F3B4AFC9E24CDD64FE5C4A0F964C
+Game db0=632978 27C126203C5B3B7FB577930619343EB44DDDB1A5B30B7DA86406226B18060CBB
+Game copy exe=26560512 D2CF33738D511A901E4EB0AECE4FAF9DB599F3B4AFC9E24CDD64FE5C4A0F964C
+Game copy db0=632978 27C126203C5B3B7FB577930619343EB44DDDB1A5B30B7DA86406226B18060CBB
+Game copy 2 exe=26560512 D2CF33738D511A901E4EB0AECE4FAF9DB599F3B4AFC9E24CDD64FE5C4A0F964C
+Game copy 2 db0=632978 27C126203C5B3B7FB577930619343EB44DDDB1A5B30B7DA86406226B18060CBB
+started Game pid=25056 log=E:\utor dwnlds\Anomaly\Game\appdata\logs\xray_Barrington.log
+started Game copy pid=31660 log=E:\utor dwnlds\Anomaly\Game copy\appdata\logs\xray_Barrington.log
+placed Game at 0,0 1272x1392
+placed Game copy at 1280,0 1272x1392
+boot Game ok=True Starting Main Loop hdr10_stub=0 combine_stub=0 ssfx_stub=32
+boot Game copy ok=True Starting Main Loop hdr10_stub=0 combine_stub=0 ssfx_stub=32
+port 5447: nobody listening
+ipv4=192.168.50.140,26.217.193.143,100.114.235.46
+session=none
+stopped Game pid=25056
+stopped Game copy pid=31660
+started spare Game copy 2 pid=23316
+boot spare Game copy 2 ok=True Starting Main Loop
+stopped spare Game copy 2 pid=23316
+result=ok

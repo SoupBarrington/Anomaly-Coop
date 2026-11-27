@@ -1,0 +1,14 @@
+2026-11-13 final stage 3 SHA256=F2B9B296ECFA8FC3F29D6A5E3278F2C9E4D64B3D1B8DC7C6BF344E152DA8DAF9
+PASS InMap player=2 host=1 map=1 map_owner=1 protocol=2 self_replica=4 replica=3
+PASS Leave hold=0 burst=0
+PASS Refuse protocol
+PASS Refuse level
+PASS InMap player=3 host=1 map=1 map_owner=1 protocol=2 self_replica=301 replica=74
+PASS Leave hold=0 burst=0
+PASS InMap player=4 host=1 map=1 map_owner=1 protocol=2 self_replica=309 replica=308
+PASS Leave hold=0 burst=1000
+PASS taken_id rejection self_replica=322 replica=310
+PASS Refuse third
+PASS InMap player=6 host=1 map=1 map_owner=1 protocol=2 self_replica=332 replica=325
+PASS Leave hold=4 burst=0
+DONE seven final-game protocol scenarios

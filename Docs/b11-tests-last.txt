@@ -1,0 +1,73 @@
+b11-registry.cpp
+PASS exact identity and collision handling
+PASS parent lifecycle and duplicate destroy
+PASS stale generation and local id reuse isolation
+PASS scope isolation and explicit teardown
+PASS bounded history and unknown object rejection
+PASS ordered ownership, duplicates, conflicts, gaps and cycles
+PASS rejected ownership leaves original binding intact
+PASS child-first teardown and clean restart
+PASS 20000-object chain, cycle rejection and iterative teardown
+PASS authority survives peer loss and requires explicit drained shutdown
+PASS snapshot and contiguous journal gate mirror readiness
+PASS cancellation, reconnection and old-world isolation
+PASS journal sequence overflow cannot restart at zero
+PASS scope wire fixed byte order, exact lengths and invalid fields
+PASS snapshot checkpoint codec and atomic rejection
+PASS actor identity, nested personal items and inherited map domains
+PASS cycles, missing parents and invalid actor roots quarantined
+PASS malformed view rejection preserves previous classification
+PASS 20000-deep ownership classification without recursion
+PASS ALife life ids remain stable until actual retirement
+PASS reload clears bindings without resetting lifetime sequence
+PASS lifetime exhaustion fails closed without wrapping
+PASS snapshot identity table exact roundtrip and wire layout
+PASS real dotted ammo sections while separators and controls remain rejected
+PASS malformed identity table rejected without partial publication
+PASS duplicate identities, cycles and cross-domain ownership rejected
+PASS host keys bind independently of local life numbering and filter domains
+PASS local id reuse, wrong save records and cleanup cannot alias bindings
+PASS host online plan parent-before-child, private isolation and atomic rejection
+PASS deep identity table validation remains iterative
+PASS deep materialization plan remains iterative
+PASS mirror audit bootstrap, cancellation and world isolation
+PASS audit deferred unload and registry address reuse
+PASS audit parallel updates and consistent snapshots
+DONE 34 component test groups (engine hooks tested separately)
+b11-life-hooks.cpp
+PASS actual ALife add/remove hooks, same-address/id reuse, unknown removal
+b11-offline-schedule.cpp
+PASS native scheduled body: mirror blocked, direct/queued calls, EF untouched, host preserved
+PASS native registry lifecycle: cancellation, teardown callbacks, rejoin, standalone recovery
+b11-switch-hooks.cpp
+PASS native scheduler: mirror main-thread only, host parallel path preserved
+PASS native switch dispatch: host-plan hook precedes redundant release/location/distance decisions
+b11-switch-policy.cpp
+PASS personal root switch: explicit life, personal child, common child refusal, pointer alias and ID reuse
+PASS native switch policy: group/inventory closure, wrong map, stale life, changed parent, null member
+PASS native switch policy: actor/new kit exceptions, sealed plan, cleanup and standalone fallback
+b11-stalker-gates.cpp
+PASS native stalker entry guards: frame/schedule spatial maintenance, queued handler and vision stopped
+PASS actor/mutant isolation, deferred disconnect, zero simulation counters and standalone recovery
+b11-monster-gates.cpp
+PASS native monster guards: all update overrides, deferred vision/sound, spatial maintenance, disconnect and solo recovery
+b11-mutation-audit.cpp
+PASS native mutation observation: scope lifetime, provisional ID, ownership chain, cycle, phases, bounded samples with complete totals
+b11-delete-gate.cpp
+PASS native transform entry prefixes: common refusal before mutation boundary, actor allowance and cleanup; server preflight covers position/visual/upgrade
+PASS root factory preflight: denial before allocation, explicit native purpose, no ambient permission, personal kit, cleanup and solo
+PASS fresh server spawn: temporary cleanup before callbacks/ID/parent, runtime bolt, existing materialization, effective parent, personal kit, life reuse and cleanup
+PASS full native Lua health/psy/boost/condition setters: no common mutation, actor/kit values and health clamp preserved
+PASS native direct state: runtime identity, life reuse, actor allowance, death preflight and cleanup
+PASS native deletion guard: partial load, immutable life, ownership subtree preflight, personal kit, ID reuse, cleanup and solo
+PASS native ownership event preflight: six event types, unchanged cursor, malformed payload, personal allowance and protected container
+PASS native hit target policy: partial load, personal health despite common inventory, stable identity, new life and cleanup
+PASS full native delayed hit case: common callback/broadcast stopped, actor path retained
+PASS native ammo transfer: source/recipient preflight, unchanged cursor, personal transfer, dispatch recheck, malformed payload, new life and cleanup
+b11-personal-root-api.cpp
+PASS full personal-root API: ownership, source_obj type, target/map checks, bootstrap, creation/life binding, failure cleanup and standalone
+b11-spawn-id.cpp
+PASS full native spawn-id wrapper: mirror rejection before graph/creation, invalid ID, cleanup lifetime, counters and solo restore
+b11-direct-clear.cpp
+PASS full native Perform_destroy/SLS_Clear/Perform_reject: atomic refusal, personal delete, mandatory recursive clear, no bypass leak
+PASS native offline preflights: dynamic, manager and both group types stop before flag/registry mutation

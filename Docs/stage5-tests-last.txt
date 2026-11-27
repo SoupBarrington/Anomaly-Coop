@@ -1,0 +1,54 @@
+stage5.cpp
+PASS fragmented handshake and coalesced burst
+PASS wrong protocol
+PASS Refuse survives late Join and FIN
+PASS wrong level
+PASS embedded NUL and extra Join bytes
+PASS third client keeps live peer
+PASS silent handshake timeout releases slot
+PASS EOF in partial header and body
+PASS Leave before FIN and reconnect gets new player
+PASS unexpected live Hello closes peer
+PASS oversized frame rejected from header
+PASS partial send and blocked SessionClose drain
+PASS blocked Refuse drains before closing
+PASS blocked third Refuse drains independently
+PASS close deadline
+PASS load and transition guards
+PASS level changes during handshake cancel
+PASS failed nonblocking connect
+PASS client welcome, repeated welcome, zero id
+PASS client handshake timeout and pre-InMap load
+PASS Idle remains inert
+PASS occupied union and reservations survive peer leave
+PASS id exhaustion does not wrap or assert
+PASS reservation excludes local allocator and protects actor
+PASS client detects race and releases partial reservation
+PASS missing and invalid IdReady never commits
+PASS allocator reset invalidates session without freeing new ids
+PASS protocol 1 refused
+PASS last two valid ids and no wrap
+PASS IdReady timeout holds host ids until Closed
+PASS concurrent local allocation and reservations stay unique
+PASS switch free/reclaim cannot expose temporary free id
+PASS protocol 2 refused
+PASS replica hold attach detach protects allocator
+PASS missing visual rejects before body
+PASS bad appearance and ready timeout never spawn
+PASS pose validation rejects NaN and trailing bytes
+PASS pose names and finite coordinates roundtrip
+PASS pose send rate and backpressure
+PASS leave destroys replica before releasing ids
+PASS display interpolation is continuous and never extrapolates
+PASS angle interpolation takes short arc and clock wraps
+PASS teleport resets interpolation
+PASS protocol 3 refused before replica
+PASS remote death freezes once and ignores late pose
+PASS local death emitted once and no more pose
+PASS blocked death drains exactly once
+PASS malformed Died cannot freeze
+PASS death before handshake commit rejected
+PASS frozen body removed on EOF and rejoin is fresh
+PASS dead actor cannot start or finish handshake
+PASS Idle retains single-player game over
+DONE 52 test groups

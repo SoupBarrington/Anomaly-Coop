@@ -1,0 +1,10 @@
+LIVE ids= (4, 3)
+PASS appearance, body handshake, bidirectional poses, Leave
+PASS rejoin new ids, unknown animation, 1000 poses
+PASS missing actor visual rejected
+PASS invalid Ready rejected before body
+PASS NaN pose disconnect and body cleanup
+PASS recovery after malformed peer
+PASS remote death, duplicate Died, late Pose, survivor continues, Leave
+PASS dead peer EOF cleanup and fresh rejoin
+PASS old protocols 1, 2 and 3 rejected

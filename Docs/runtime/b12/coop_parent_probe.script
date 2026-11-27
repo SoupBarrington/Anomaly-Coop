@@ -1,0 +1,189 @@
+-- Opt-in acceptance helper. No callbacks/automatic execution.
+-- Run prepare BEFORE host/join; drop/take only on the host, several seconds apart.
+local owner_id, item_id, second_id, first_id
+local auto_generation = 0
+local targets
+local function authority()
+    return db and db.actor and alife() and coop and coop.population_allowed()
+end
+function prepare()
+    auto_generation = auto_generation + 1
+    if not authority() then printf("! coop parent probe requires authority level"); return end
+    local nearest, distance
+    for _, entry in pairs(db.storage) do
+        local npc = entry.object
+        if npc and IsStalker(npc) and npc:id() ~= db.actor:id() and npc:alive() then
+            local d = npc:position():distance_to(db.actor:position())
+            if d < 40 and (not distance or d < distance) then nearest, distance = npc, d end
+        end
+    end
+    if not nearest then printf("! coop parent probe no NPC within 40m"); return end
+    local item = nearest:object("medkit")
+    if item then
+        item_id = item:id()
+    else
+        local se = alife():create("medkit", nearest:position(), nearest:level_vertex_id(), nearest:game_vertex_id(), nearest:id())
+        if not se then printf("! coop parent probe cannot create medkit"); return end
+        item_id = se.id
+    end
+    owner_id = nearest:id()
+    first_id, second_id = owner_id, nil
+    local second_distance
+    for _, entry in pairs(db.storage) do
+        local npc = entry.object
+        if npc and IsStalker(npc) and npc:id() ~= owner_id and npc:id() ~= db.actor:id() and npc:alive() then
+            local d = npc:position():distance_to(db.actor:position())
+            if d < 40 and (not second_distance or d < second_distance) then second_id, second_distance = npc:id(), d end
+        end
+    end
+    printf("* coop parent probe second_owner=%s", tostring(second_id))
+    printf("* coop parent probe prepared owner=%s item=%s; now host and join from menu", tostring(owner_id), tostring(item_id))
+end
+
+-- Explicit opt-in host-side drop/take check. This cannot certify client ACKs;
+-- compare both game logs after the run. No load/join/leave commands are issued.
+function stop_auto()
+    auto_generation = auto_generation + 1
+    printf("* coop parent auto cancelled")
+end
+-- Run after client InMap, on open ground. Creates only a fresh root medkit;
+-- never deletes an existing item. Client ACK must be checked in the game log.
+local function auto_lifecycle(section, kill_dog)
+    auto_generation = auto_generation + 1
+    local generation = auto_generation
+    if not authority() then printf("! coop root auto requires authority level"); return end
+    local actor_id = db.actor:id()
+    local actor_life = coop.object_life(actor_id)
+    if actor_life == 0 then printf("! coop root auto no actor life"); return end
+    local id, life, server, runtime
+    local function valid()
+        return generation == auto_generation and authority() and db.actor:id() == actor_id
+            and coop.object_life(actor_id) == actor_life
+    end
+    CreateTimeEvent("coop_parent_probe", "root_spawn_" .. tostring(generation), 3, function()
+        if not valid() then return true end
+        local actor = db.actor
+        server = alife():create(section, actor:position(), actor:level_vertex_id(), actor:game_vertex_id())
+        if not server then printf("! coop root auto create failed"); return true end
+        id = server.id
+        life = coop.object_life(id)
+        if life == 0 then printf("! coop root auto no registered life; no deletion"); return true end
+        printf("* coop root auto created id=%s section=%s; step away, do not pick up", tostring(id), section)
+        CreateTimeEvent("coop_parent_probe", "root_ready_" .. tostring(generation), 3, function()
+            if not valid() then return true end
+            runtime = level.object_by_id(id)
+            local current = alife():object(id)
+            if coop.object_life(id) ~= life or not current or not runtime or current.parent_id ~= 65535 then
+                printf("! coop root auto materialization failed; no deletion"); return true
+            end
+            if kill_dog then
+                if section ~= "dog_weak" or not runtime:alive() then printf("! coop dog auto death target unavailable"); return true end
+                runtime:kill(db.actor)
+                printf("* coop dog auto death requested id=%s; verify client corpse/ACK", tostring(id))
+            end
+            CreateTimeEvent("coop_parent_probe", "root_remove_" .. tostring(generation), 15, function()
+                if not valid() then return true end
+                local current = alife():object(id)
+                if coop.object_life(id) ~= life or not current or not level.object_by_id(id) or current.parent_id ~= 65535 then
+                    printf("! coop root auto identity/owner changed; no deletion"); return true
+                end
+                alife():release(current, true)
+                CreateTimeEvent("coop_parent_probe", "root_verify_" .. tostring(generation), 5, function()
+                    if not valid() then return true end
+                    if alife():object(id) or level.object_by_id(id) then printf("! coop root auto removal failed")
+                    else printf("* coop root auto HOST PASS id=%s; verify client ACK", tostring(id)) end
+                    return true
+                end)
+                return true
+            end)
+            return true
+        end)
+        return true
+    end)
+    printf("* coop root auto armed; close console for 26 seconds; stop_auto() cancels")
+end
+function auto_root_lifecycle() auto_lifecycle("medkit") end
+function auto_dog_lifecycle() auto_lifecycle("dog_weak") end
+function auto_dog_death() auto_lifecycle("dog_weak", true) end
+function auto_drop_take()
+    auto_generation = auto_generation + 1
+    local generation = auto_generation
+    local npc, item, se = targets()
+    if not npc or se.parent_id ~= owner_id then
+        printf("! coop parent auto unavailable; prepare before host, start after client InMap")
+        return
+    end
+    local actor_id, original_owner, original_item = db.actor:id(), owner_id, item_id
+    local actor_life, owner_life, item_life = coop.object_life(actor_id), coop.object_life(owner_id), coop.object_life(item_id)
+    if actor_life == 0 or owner_life == 0 or item_life == 0 then
+        printf("! coop parent auto no registered life"); return
+    end
+    local stage = 0
+    local function step()
+        if generation ~= auto_generation then return true end
+        local current_npc, current_item, current_se = targets()
+        if not authority() or db.actor:id() ~= actor_id or coop.object_life(actor_id) ~= actor_life
+            or owner_id ~= original_owner or item_id ~= original_item
+            or coop.object_life(original_owner) ~= owner_life or coop.object_life(original_item) ~= item_life
+            or not current_npc or not current_item or not current_se or not current_npc:alive() then
+            printf("! coop parent auto stopped: world/target changed")
+            auto_generation = auto_generation + 1
+            return true
+        end
+        local expected = stage == 1 and 65535 or original_owner
+        if current_se.parent_id ~= expected then
+            printf("! coop parent auto failed stage=%s parent=%s expected=%s", tostring(stage), tostring(current_se.parent_id), tostring(expected))
+            auto_generation = auto_generation + 1
+            return true
+        end
+        if stage == 0 then
+            current_npc:drop_item(current_item)
+            printf("* coop parent auto drop requested; waiting 15 seconds")
+            stage = 1
+            CreateTimeEvent("coop_parent_probe", "auto_" .. tostring(generation) .. "_take", 15, step)
+        elseif stage == 1 then
+            current_npc:take_item(current_item)
+            printf("* coop parent auto take requested; waiting 5 seconds")
+            stage = 2
+            CreateTimeEvent("coop_parent_probe", "auto_" .. tostring(generation) .. "_verify", 5, step)
+        else
+            printf("* coop parent auto HOST PASS item=%s; client result requires log/visual verification", tostring(original_item))
+        end
+        return true
+    end
+    CreateTimeEvent("coop_parent_probe", "auto_" .. tostring(generation) .. "_drop", 3, step)
+    printf("* coop parent auto armed; close console for 23 seconds; stop_auto() cancels")
+end
+targets = function()
+    if not authority() or not owner_id or not item_id then return end
+    local npc, item = level.object_by_id(owner_id), level.object_by_id(item_id)
+    local se = alife():object(item_id)
+    if not npc or not item or not se or item:section() ~= "medkit" then return end
+    return npc, item, se
+end
+function drop()
+    local npc, item, se = targets()
+    if not npc or se.parent_id ~= owner_id then printf("! coop parent probe drop unavailable"); return end
+    npc:drop_item(item)
+    printf("* coop parent probe drop requested item=%s", tostring(item_id))
+end
+function take()
+    local npc, item, se = targets()
+    if not npc or se.parent_id ~= 65535 then printf("! coop parent probe take unavailable"); return end
+    npc:take_item(item)
+    printf("* coop parent probe take requested item=%s", tostring(item_id))
+end
+
+-- Native TransferItem sends SELL and BUY together. Call once, then let the game run.
+function transfer()
+    local npc, item, se = targets()
+    local target_id = owner_id == first_id and second_id or first_id
+    local target = target_id and level.object_by_id(target_id)
+    if not npc or se.parent_id ~= owner_id or not target or not target:alive() then
+        printf("! coop parent probe transfer unavailable; prepare near two NPCs before host")
+        return
+    end
+    npc:transfer_item(item, target)
+    printf("* coop parent probe transfer requested item=%s from=%s to=%s", tostring(item_id), tostring(owner_id), tostring(target_id))
+    owner_id = target_id
+end

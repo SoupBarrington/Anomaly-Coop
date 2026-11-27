@@ -1,0 +1,13 @@
+2026-11-13 actual Game exe SHA256=9400C393503CFF2107AF63E117DF4098DC0BA021F282A43C3E2452B2ADE3DC15
+PASS Welcome player=2 host=1 map=1 map_owner=1 protocol=1
+PASS Leave hold=0 burst=0
+PASS Refuse protocol
+PASS Refuse level
+PASS Welcome player=3 host=1 map=1 map_owner=1 protocol=1
+PASS Leave hold=0 burst=0
+PASS Welcome player=4 host=1 map=1 map_owner=1 protocol=1
+PASS Leave hold=0 burst=1000
+PASS Refuse third
+PASS Welcome player=5 host=1 map=1 map_owner=1 protocol=1
+PASS Leave hold=4 burst=0
+DONE six actual-game scenarios
