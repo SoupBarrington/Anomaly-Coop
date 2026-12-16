@@ -18,7 +18,8 @@
 Хост держит мутантов чужой карты офлайн. `on_death` ставит время смерти. `CSE_ALifeMonsterAbstract::redundant()` для мёртвого офлайна с ненулевым временем смерти возвращает истину, когда интервал лёжки уже прошёл (нулевой интервал — сразу). `CALifeObjectRegistry::save` такие объекты не пишет, а `CALifeSwitchManager::switch_object` их удаляет. Загруженные трупы движок сам оставляет с нулевым временем смерти (`CSE_ALifeCreatureAbstract::on_spawn`).
 
 - **Правка 2026-12-16:** после `on_death` время смерти обнуляется. Снимок: `Backups/2026-12-16-0917-before-corpse-stay`. Прогон 8: `stay=235926000000`, `redundant_before=0`, к пакету `present=0`.
-- **Прогон 9, `12A1E332…`:** сразу после `applied` хост удаляет объект из Lua (`release site=lua-release`, секция `dog_weak_bulterier`). Снимок лога: `Backups/2026-12-16-0925-before-release-trace`. Игрок ещё не подтвердил.
+- **Прогон 9, `12A1E332…`:** сразу после `applied` хост удаляет объект из Lua (`release site=lua-release`, `safe_release_manager.script(42)`). Снимок: `Backups/2026-12-16-0925-before-release-trace`.
+- **Правка 2026-12-16:** такой id больше не отдаётся в `release`. Снимок: `Backups/2026-12-16-0931-before-keep-map-corpse`. Прогон 10, exe `E3104A4B…`: труп на месте, `server_alive=0 runtime=1 runtime_alive=0`, до точки выстрела 0.57 м. Обыск руками не проверялся. Игрок ещё не подтвердил.
 
 ## B098 — claimed, 16 декабря 2026. Повторный уход на ту же карту остаётся на Кордоне
 

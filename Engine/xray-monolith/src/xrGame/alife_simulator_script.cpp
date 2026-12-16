@@ -358,6 +358,24 @@ void CALifeSimulator__release(CALifeSimulator* self, CSE_Abstract* object, bool)
 	if (!alife_object->m_bOnline)
 	{
 		coop_debug_release_site("lua-release", object->ID, object->s_name.c_str());
+		if (coop_map_corpse_kept(object->ID))
+		{
+			static u16 logged = 0;
+			if (logged != object->ID)
+			{
+				logged = object->ID;
+				Msg("[COOP-DBG] lua release blocked id=%u section=%s", unsigned(object->ID), object->s_name.c_str());
+				lua_State* L = ai().script_engine().lua();
+				lua_Debug info;
+				for (int frame = 0; L && frame < 12 && lua_getstack(L, frame, &info); ++frame)
+				{
+					lua_getinfo(L, "nSl", &info);
+					Msg("[COOP-DBG] lua frame %d %s %s(%d) %s", frame, info.what ? info.what : "?",
+						info.short_src ? info.short_src : "?", info.currentline, info.name ? info.name : "");
+				}
+			}
+			return;
+		}
 		self->release(object, true);
 		return;
 	}

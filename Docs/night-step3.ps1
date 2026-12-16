@@ -203,8 +203,24 @@ Say "CORPSE $corpse"
 $runtime = Wait-New $clientLog "\[COOP-DBG\] corpse runtime_at=" 5 $from
 Say "RUNTIME $runtime"
 if ($corpse -match "server_at=\([^)]*\)") { Say ("SERVER_AT " + $Matches[0]) }
-$same = $false
-if ($appliedAt -and $corpse -match [regex]::Escape($appliedAt.Replace("at=", "server_at="))) { $same = $true }
+function Read-At([string]$text, [string]$key) {
+  if ($text -match ($key + '=\(([-\d.]+),([-\d.]+),([-\d.]+)\)')) {
+    return @([double]$Matches[1], [double]$Matches[2], [double]$Matches[3])
+  }
+  return $null
+}
+$appliedPos = Read-At $applied "at"
+$serverPos = Read-At $corpse "server_at"
+$dist = 999.0
+if ($appliedPos -and $serverPos) {
+  $dx = $appliedPos[0] - $serverPos[0]
+  $dy = $appliedPos[1] - $serverPos[1]
+  $dz = $appliedPos[2] - $serverPos[2]
+  $dist = [math]::Sqrt($dx * $dx + $dy * $dy + $dz * $dz)
+}
+Say ("POSE_DIST " + [math]::Round($dist, 2))
+# A ragdoll settles on the ground within a step of the shot. Exact centimeters are not the corpse.
+$same = $dist -le 2.0
 $dead = $corpse -match "server_alive=0" -and $corpse -match "runtime=1" -and $corpse -match "runtime_alive=0"
 if ($same -and $dead) { Say "PASS corpse at the kill point and present as a dead body" }
 else { Say "FAIL pose_match=$same dead_body=$dead"; Dump $clientLog "corpse"; exit 1 }

@@ -37,6 +37,8 @@ bool coop_world_bind_mirror_root(const CALifeObjectRegistry& registry,CSE_ALifeD
 bool coop_world_block_delete(const CSE_Abstract* object,const CALifeObjectRegistry* registry=nullptr);
 void coop_debug_watch_release(u16 id);
 void coop_debug_release_site(const char* site, u16 id, const char* section);
+void coop_keep_map_corpse(u16 id);
+bool coop_map_corpse_kept(u16 id);
 bool coop_world_block_ownership(const CSE_Abstract* object);
 bool coop_world_block_hit(const CSE_Abstract* object);
 bool coop_world_destructible_target(const CSE_Abstract* object);

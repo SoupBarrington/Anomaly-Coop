@@ -6,7 +6,7 @@
 
 ## A. Повторный заход: труп на месте и обыскивается
 
-Статус: в работе.
+Статус: готово по логам. Окно обыска руками не открывалось.
 
 Допущение: идти пешком до перехода нельзя надёжно без человека. Команда `coop_dbg go <уровень>` двигает актёра на переход и вызывает тот же `coop_travel_touch`, что и контакт с переходом. `coop_dbg kill` убивает ближайшее живое существо обычным `KillEntity`. Канал `appdata\coop_cmd.txt` читается каждый кадр. Все эти строки помечены `[COOP-DBG]`.
 
@@ -26,7 +26,9 @@
 
 Прогон 8 на `35B65C0D…`: гипотеза «сохранение пропускает `redundant()`» не подтвердилась. `dog_weak_red` id=25952, `at=(341.01,1.24,37.31)` совпали. `[COOP-DBG] map death kept id=25952 stay=235926000000 redundant_before=0 redundant_after=0` — интервал лёжки около 7.5 лет, труп не лишний. На возврате хост сохранил 26246 объектов. К следующему пакету `[COOP-DBG] travel save death id=25952 present=0`, в сейве уже 26240, клиенту выдано 1289 вместо 1290. Повторный заход: `[COOP-DBG] corpse missing id=25952`. Объект удаляется из реестра между возвратом на Кордон и вторым пакетом, не отбором при записи. Снимок `Backups/2026-12-16-0917-before-corpse-stay`. Точка отката до обнуления времени смерти: `66155b2`.
 
-Прогон 9 на `12A1E332…`: удаление поймано. Сразу после `map death applied id=25951` хост пишет `[COOP-DBG] release site=lua-release` и `alife-release` для `dog_weak_bulterier`. Это офлайн-ветка `CALifeSimulator__release`: скрипт вызвал `release` на уже мёртвом мутанте чужой карты. До возврата на Кордон объекта уже нет.
+Прогон 9 на `12A1E332…`: удаление поймано. Сразу после `map death applied id=25951` хост пишет `[COOP-DBG] release site=lua-release` и `alife-release` для `dog_weak_bulterier`. Стек: `safe_release_manager.script(42) functor_a`. Скрипт снимает офлайн-мутанта сразу после записи смерти.
+
+Прогон 10 на `E3104A4B…`: Lua-release этого id больше не выполняется. Повторный заход: `[COOP-DBG] corpse id=25951 section=dog_weak_bulterier server_alive=0 server_at=(340.55,0.82,35.44) runtime=1 runtime_alive=0`, `runtime_at` тот же. Точка выстрела была `(341.04,1.10,35.38)`, `POSE_DIST 0.57`. Скрипт `Docs/night-step3.ps1` закончился `PASS corpse at the kill point and present as a dead body`, код выхода 0. Труп лежит мёртвым телом в шаге от выстрела. Обыск инвентаря скрипт не открывает.
 
 ## B. Смерть игрока без экрана конца и без нового сейва
 
@@ -43,6 +45,7 @@
 - `Engine/xray-monolith/src/xrGame/coop_session.cpp` — `coop_debug_poll`, команда `coop_dbg` (`where`, `go`, `kill`, `die`, `corpse`), `debug_handshake`, `debug_flush` раз в секунду, `[COOP-DBG] map death kept`, `[COOP-DBG] travel save death`
 - `Engine/xray-monolith/src/xrGame/coop_world.cpp` — `[COOP-DBG] release site=`
 - `Engine/xray-monolith/src/xrGame/alife_simulator_base.cpp`, `alife_switch_manager.cpp`, `alife_simulator_script.cpp`, `xrServer_process_event_destroy.cpp` — те же метки места удаления
+- `Engine/xray-monolith/src/xrGame/alife_simulator_script.cpp` — `[COOP-DBG] lua release blocked` и `[COOP-DBG] lua frame`
 - `Engine/xray-monolith/src/xrGame/level_changer.cpp` — `[COOP-DBG] travel fire`
 - `Engine/xray-monolith/src/xrGame/coop_session.h` — объявление `coop_debug_poll`
 - `Engine/xray-monolith/src/xrGame/GamePersistent.cpp` — вызов `coop_debug_poll` в `OnFrame`

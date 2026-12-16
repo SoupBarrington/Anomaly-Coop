@@ -4241,10 +4241,28 @@ static bool coop_world_verify_dog_navigation(const coop_world::Scope& scope,cons
         dog_navigation_matches(*dog,navigation);
 }
 static u16 g_debug_watch_release = 0;
+static u16 g_kept_corpses[64];
+static unsigned g_kept_corpse_count = 0;
 
 void coop_debug_watch_release(u16 id)
 {
     g_debug_watch_release = id;
+}
+
+void coop_keep_map_corpse(u16 id)
+{
+    if (!id) return;
+    for (unsigned i = 0; i < g_kept_corpse_count; ++i)
+        if (g_kept_corpses[i] == id) return;
+    if (g_kept_corpse_count < sizeof(g_kept_corpses) / sizeof(g_kept_corpses[0]))
+        g_kept_corpses[g_kept_corpse_count++] = id;
+}
+
+bool coop_map_corpse_kept(u16 id)
+{
+    for (unsigned i = 0; i < g_kept_corpse_count; ++i)
+        if (g_kept_corpses[i] == id) return true;
+    return false;
 }
 
 void coop_debug_release_site(const char* site, u16 id, const char* section)
