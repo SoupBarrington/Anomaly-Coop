@@ -37,11 +37,15 @@ bool coop_world_bind_mirror_root(const CALifeObjectRegistry& registry,CSE_ALifeD
 bool coop_world_block_delete(const CSE_Abstract* object,const CALifeObjectRegistry* registry=nullptr);
 bool coop_world_block_ownership(const CSE_Abstract* object);
 bool coop_world_block_hit(const CSE_Abstract* object);
+bool coop_world_destructible_target(const CSE_Abstract* object);
 bool coop_world_block_ammo_transfer(const CSE_Abstract* receiver,const CSE_Abstract* source);
 bool coop_world_block_attached_spawn(const CALifeObjectRegistry& registry,u16 parent);
 // Only freshly decoded server entities; existing snapshot objects use materialization.
 bool coop_world_block_server_spawn(const CSE_Abstract* object,u16 effective_parent);
 class CGameObject;
+void coop_world_forward_break_hit(CSE_Abstract* object, float power, u8 hit_type);
+void coop_world_break_committed(CGameObject* object);
+bool coop_world_apply_break(u32 life, float power, u8 hit_type, bool broken);
 // Partial authority capture: committed medkit uses only, not full world readiness.
 bool coop_world_journal_begin(const coop_world::Scope& scope);
 void coop_world_journal_end();
@@ -95,6 +99,9 @@ bool coop_main_menu_ready();
 bool coop_character_show(const char* level, int economy);
 void coop_character_close();
 bool coop_character_apply(const coop_character_wire::Profile& profile);
+bool coop_character_apply_on_map(const coop_character_wire::Profile& profile);
+int coop_character_map_ready();
+void coop_character_strip_inherited_relations();
 int coop_character_applied();
 
 bool coop_world_bootstrap_tail_begin(const coop_world::Scope& scope);

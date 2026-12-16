@@ -8,6 +8,7 @@
 
 #include "stdafx.h"
 #include "coop_world.h"
+#include "coop_session.h"
 #include "xrServer_Objects_ALife.h"
 #include "alife_simulator.h"
 #include "alife_schedule_registry.h"
@@ -159,7 +160,8 @@ void CSE_ALifeDynamicObject::try_switch_online()
 		return;
 	}
 
-	if (alife().graph().actor()->o_Position.distance_to(o_Position) > alife().online_distance())
+	if (alife().graph().actor()->o_Position.distance_to(o_Position) > alife().online_distance() &&
+		!coop_remote_player_near(o_Position.x, o_Position.y, o_Position.z, alife().online_distance()))
 	{
 		on_failed_switch_online();
 		return;
@@ -180,6 +182,8 @@ void CSE_ALifeDynamicObject::try_switch_offline()
 	}
 
 	if (alife().graph().actor()->o_Position.distance_to(o_Position) <= alife().offline_distance())
+		return;
+	if (coop_remote_player_near(o_Position.x, o_Position.y, o_Position.z, alife().offline_distance()))
 		return;
 
 	alife().switch_offline(this);

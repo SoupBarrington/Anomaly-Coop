@@ -6,6 +6,10 @@
 #include "coop_shot_game.h"
 #include "Level.h"
 #include "Level_Bullet_Manager.h"
+#include "BreakableObject.h"
+#include "entity_alive.h"
+#include "Hit.h"
+#include "../xrCDB/ISpatial.h"
 #include "game_cl_base.h"
 #include "Actor.h"
 #include "gamepersistent.h"
@@ -252,6 +256,98 @@ void CBulletManager::Clear()
 	m_Events.clear();
 }
 
+void CBulletManager::SetTracerStart(u32 id, const Fvector& position)
+{
+	for (auto& bullet : m_Bullets)
+		if (bullet.m_dwID == id)
+		{
+			bullet.tracer_start_position = position;
+			return;
+		}
+}
+
+CGameObject* coop_pick_break_prop(const Fvector& origin, const Fvector& dir, float range,
+    u32& props, float& nearest, u16& nearest_id, float& along_out);
+
+static void coop_strike_box_along_shot(const Fvector& origin, const Fvector& direction, float range, float power,
+                                     ALife::EHitType type, u16 parent)
+{
+    CActor* actor = Actor();
+    if (!g_pGameLevel || !actor || parent != actor->ID()) return;
+    Fvector dir = direction;
+    if (dir.square_magnitude() < EPS_S) return;
+    dir.normalize();
+    if (!(range > 0.2f)) range = 2.f;
+    collide::rq_result wall;
+    if (Level().ObjectSpace.RayPick(origin, dir, range, collide::rqtStatic, wall, nullptr))
+        range = wall.range + 0.75f;
+    u32 boxes = 0;
+    CBreakableObject* best = nullptr;
+    float best_dist = range;
+    float nearest = 1000.f;
+    u16 nearest_id = 0;
+    const u32 count = Level().Objects.o_count();
+    for (u32 i = 0; i < count; ++i)
+    {
+        auto* box = smart_cast<CBreakableObject*>(Level().Objects.o_get_by_iterator(i));
+        if (!box || box->getDestroy() || box->PPhysicsShell() || !box->Visual()) continue;
+        ++boxes;
+        Fvector center;
+        box->Center(center);
+        Fvector from_origin;
+        from_origin.sub(center, origin);
+        const float along = dir.dotproduct(from_origin);
+        Fvector closest;
+        closest.mad(origin, dir, clampr(along, 0.f, range));
+        const float side = center.distance_to(closest);
+        if (side < nearest)
+        {
+            nearest = side;
+            nearest_id = box->ID();
+        }
+        float reach = box->Radius();
+        if (!(reach > 0.55f)) reach = 0.55f;
+        reach += 0.2f;
+        if (side > reach || along < -reach || along > range) continue;
+        if (along >= best_dist) continue;
+        best = box;
+        best_dist = along > 0.f ? along : 0.f;
+    }
+    u32 props = 0;
+    float prop_dist = range;
+    float prop_nearest = 1000.f;
+    u16 prop_nearest_id = 0;
+    CGameObject* best_prop = coop_pick_break_prop(origin, dir, range, props, prop_nearest, prop_nearest_id, prop_dist);
+    Msg("* coop break fire boxes=%u nearest=%.2f id=%u props=%u prop_nearest=%.2f prop=%u range=%.2f power=%.3f",
+        boxes, nearest, unsigned(nearest_id), props, prop_nearest, unsigned(prop_nearest_id), range, power);
+    const bool use_prop = best_prop && (!best || prop_dist < best_dist);
+    if (!(power > 0.f) || (!best && !best_prop)) return;
+    if (use_prop)
+    {
+        Fvector shot_dir = dir;
+        Fvector at_bone = {0.f, 0.f, 0.f};
+        SHit hit(power, shot_dir, actor, 0, at_bone, 0.f, type, 0.f, false);
+        best_prop->Hit(&hit);
+        Msg("* coop break aim id=%u dist=%.2f power=%.3f type=%u prop=1",
+            unsigned(best_prop->ID()), prop_dist, power, unsigned(type));
+        return;
+    }
+    if (!best) return;
+    u16 bone = 0;
+    if (IKinematics* kinematics = smart_cast<IKinematics*>(best->Visual()))
+    {
+        const u16 bones = kinematics->LL_BoneCount();
+        for (u16 i = 0; i < bones; ++i)
+            if (kinematics->LL_GetBoneVisible(i)) { bone = i; break; }
+    }
+    Fvector shot_dir = dir;
+    Fvector at_bone = {0.f, 0.f, 0.f};
+    SHit hit(power, shot_dir, actor, bone, at_bone, 0.f, type, 0.f, false);
+    best->Hit(&hit);
+    Msg("* coop break aim id=%u dist=%.2f power=%.3f type=%u",
+        unsigned(best->ID()), best_dist, power, unsigned(type));
+}
+
 u32 CBulletManager::AddBullet(const Fvector& position,
                                const Fvector& direction,
                                float starting_speed,
@@ -304,6 +400,8 @@ u32 CBulletManager::AddBullet(const Fvector& position,
 		);
 		funct(table);
 	}
+
+	coop_strike_box_along_shot(position, direction, bullet.max_dist, bullet.hit_param.power, e_hit_type, sender_id);
 
 	if (!IsGameTypeSingle())
 	{
@@ -1238,6 +1336,97 @@ void CBulletManager::CommitRenderSet() // @ the end of frame
 	}
 }
 
+void CBulletManager::coop_aim_breakable(_event& E)
+{
+    if (!g_pGameLevel) return;
+    static u32 boxed[16] = {};
+    for (u32 seen : boxed)
+        if (seen && seen == E.bullet.m_dwID) return;
+    const Fvector origin = E.bullet.start_position;
+    Fvector dir = E.bullet.start_velocity;
+    const float speed = dir.magnitude();
+    const Fvector end = E.Type == EVENT_HIT ? E.point : E.bullet.bullet_pos;
+    if (speed > 1.f) dir.div(speed);
+    else
+    {
+        dir.sub(end, origin);
+        const float span = dir.magnitude();
+        if (!(span > 0.05f)) return;
+        dir.div(span);
+    }
+    Fvector travel;
+    travel.sub(end, origin);
+    float limit = dir.dotproduct(travel);
+    if (!(limit > 0.05f && limit < 500.f)) return;
+    if (E.Type == EVENT_HIT && smart_cast<CEntityAlive*>(E.R.O))
+        limit -= 0.05f;
+    else if (E.Type == EVENT_HIT)
+        limit += 0.75f;
+    if (!(limit > 0.05f)) return;
+    CBreakableObject* best = nullptr;
+    float best_dist = limit;
+    float nearest = 1000.f;
+    u16 nearest_id = 0;
+    const u32 count = Level().Objects.o_count();
+    for (u32 i = 0; i < count; ++i)
+    {
+        auto* box = smart_cast<CBreakableObject*>(Level().Objects.o_get_by_iterator(i));
+        if (!box || box->getDestroy() || box->PPhysicsShell() || !box->Visual()) continue;
+        if (box->ID() == E.bullet.parent_id) continue;
+        Fvector center;
+        box->Center(center);
+        Fvector from_origin;
+        from_origin.sub(center, origin);
+        const float along = dir.dotproduct(from_origin);
+        Fvector closest;
+        closest.mad(origin, dir, clampr(along, 0.f, limit));
+        const float side = center.distance_to(closest);
+        if (side < nearest)
+        {
+            nearest = side;
+            nearest_id = box->ID();
+        }
+        float reach = box->Radius();
+        if (!(reach > 0.55f)) reach = 0.55f;
+        reach += 0.15f;
+        if (side > reach) continue;
+        Fsphere world;
+        world.P = center;
+        world.R = reach;
+        float dist = limit;
+        const Fsphere::ERP_Result hit = world.intersect_full(origin, dir, dist);
+        if (hit == Fsphere::rpNone) continue;
+        if (hit == Fsphere::rpOriginInside) dist = 0.f;
+        if (dist < 0.f || dist > best_dist) continue;
+        best = box;
+        best_dist = dist;
+    }
+    if (!best)
+    {
+        if (nearest < 5.f)
+            Msg("* coop break aim miss id=%u dist=%.2f", unsigned(nearest_id), nearest);
+        return;
+    }
+    static u8 boxed_at = 0;
+    boxed[boxed_at++ & 15] = E.bullet.m_dwID;
+    u16 bone = 0;
+    if (IKinematics* kinematics = smart_cast<IKinematics*>(best->Visual()))
+    {
+        const u16 bones = kinematics->LL_BoneCount();
+        for (u16 i = 0; i < bones; ++i)
+            if (kinematics->LL_GetBoneVisible(i)) { bone = i; break; }
+    }
+    float power = E.Type == EVENT_HIT ? E.hit_result.power : E.bullet.hit_param.power;
+    if (!(power > 0.f)) power = E.bullet.hit_param.power;
+    Fvector shot_dir = dir;
+    Fvector at_bone = {0.f, 0.f, 0.f};
+    SHit hit(power, shot_dir, nullptr, bone, at_bone, E.hit_result.impulse, E.bullet.hit_type, 0.f, false);
+    best->Hit(&hit);
+    if (E.R.O == best) E.bullet.flags.allow_sendhit = 0;
+    Msg("* coop break aim id=%u dist=%.2f power=%.3f type=%u",
+        unsigned(best->ID()), best_dist, power, unsigned(E.bullet.hit_type));
+}
+
 void CBulletManager::CommitEvents() // @ the start of frame
 {
 	if (m_Events.size() > 1000)
@@ -1253,6 +1442,7 @@ void CBulletManager::CommitEvents() // @ the start of frame
 		{
 		case EVENT_HIT:
 			{
+				coop_aim_breakable(E);
 				// demonized: bullet on impact callback
 				::luabind::functor<void> funct;
 				if (ai().script_engine().functor("_G.CBulletOnImpact", funct)) {
@@ -1282,6 +1472,7 @@ void CBulletManager::CommitEvents() // @ the start of frame
 			break;
 		case EVENT_REMOVE:
 			{
+				coop_aim_breakable(E);
 				coop_shot::removed(E.bullet.m_dwID);
 				// demonized: bullet on remove callback
 				::luabind::functor<void> funct;

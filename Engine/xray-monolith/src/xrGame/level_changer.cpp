@@ -176,7 +176,18 @@ bool CLevelChanger::get_reject_pos(Fvector& p, Fvector& r)
 
 bool CLevelChanger::feel_touch_contact(CObject* object)
 {
-    if (coop_level_change_locked()) return false;
+    if (coop_level_change_locked())
+    {
+        if (object == Actor() && Actor() && Actor()->g_Alive() && ai().get_game_graph() &&
+            ((CCF_Shape*)CFORM())->Contact(object))
+        {
+            const auto* vertex = ai().game_graph().vertex(m_game_vertex_id);
+            if (vertex)
+                coop_travel_touch(*ai().game_graph().header().level(vertex->level_id()).name(), m_game_vertex_id,
+                    m_position.x, m_position.y, m_position.z, m_angles.y);
+        }
+        return false;
+    }
 	bool bRes = ((((CCF_Shape*)CFORM())->Contact(object)) != 0);
 	bRes = bRes && smart_cast<CActor*>(object) && smart_cast<CActor*>(object)->g_Alive();
 	return bRes;

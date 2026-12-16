@@ -44,6 +44,7 @@ public:
 	IC const OBJECT_REGISTRY& objects() const;
 	IC OBJECT_REGISTRY& objects();
 	bool coop_life_id(ALife::_OBJECT_ID id, uint32_t& life) const { return m_coop_lives.lookup(id, life); }
+	bool coop_find_local(uint32_t life, ALife::_OBJECT_ID& id) const { return m_coop_lives.find_local(life, id); }
 };
 
 #include "alife_object_registry_inline.h"

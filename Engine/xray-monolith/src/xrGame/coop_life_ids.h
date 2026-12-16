@@ -30,6 +30,12 @@ public:
         if (it == live_.end()) return false;
         id = it->second; return true;
     }
+    bool find_local(uint32_t life, uint16_t& local) const
+    {
+        if (!healthy_ || !life) return false;
+        for (const auto& row : live_) if (row.second == life) { local = row.first; return true; }
+        return false;
+    }
     // Reloading into this registry cannot recycle an identity from an earlier life.
     void clear() { live_.clear(); }
     std::size_t size() const { return live_.size(); }

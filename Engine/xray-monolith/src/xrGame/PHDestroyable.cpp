@@ -75,6 +75,22 @@ void CPHDestroyable::GenSpawnReplace(u16 ref_id, LPCSTR section, shared_str visu
 	};
 };
 
+bool coop_break_piece_spawn(const CSE_Abstract* object)
+{
+	if (!object || !g_pGameLevel || !object->s_flags.is(M_SPAWN_OBJECT_LOCAL)) return false;
+	const char* section = object->s_name.c_str();
+	if (!section || (xr_strcmp(section, "physic_destroyable_object") && xr_strcmp(section, "ph_skeleton_object")))
+		return false;
+	const auto* skeleton = smart_cast<const CSE_PHSkeleton*>(object);
+	if (!skeleton) return false;
+	const u16 source = skeleton->source_id;
+	if (source == 0 || source == u16(-1)) return false;
+	auto* live = smart_cast<CPhysicsShellHolder*>(Level().Objects.net_Find(source));
+	if (!live || (!live->ph_destroyable() && !live->PHSkeleton())) return false;
+	Msg("* coop break pieces source=%u section=%s", unsigned(source), section);
+	return true;
+}
+
 void CPHDestroyable::InitServerObject(CSE_Abstract* D)
 {
 	CPhysicsShellHolder* obj = PPhysicsShellHolder();

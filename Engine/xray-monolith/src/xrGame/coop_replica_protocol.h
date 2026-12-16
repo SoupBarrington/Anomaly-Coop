@@ -20,6 +20,7 @@ struct Appearance
     char visual[192] = {};
     char outfit[128] = {};
     char item[128] = {};
+    uint8_t addons = 0; // scope 0x01, grenade launcher 0x02, silencer 0x04
     char name[65] = {};
     Pose pose;
 };
@@ -51,7 +52,7 @@ public:
     }
     void appearance(const Appearance& a)
     {
-        string(a.section); string(a.visual); string(a.outfit); string(a.item); string(a.name); pose(a.pose);
+        string(a.section); string(a.visual); string(a.outfit); string(a.item); byte(a.addons); string(a.name); pose(a.pose);
     }
 };
 
@@ -85,8 +86,8 @@ public:
     }
     void appearance(Appearance& a)
     {
-        string(a.section); string(a.visual); string(a.outfit); string(a.item); string(a.name); pose(a.pose);
-        if (!a.section[0] || !a.visual[0] || !a.name[0]) ok = false;
+        string(a.section); string(a.visual); string(a.outfit); string(a.item); a.addons = byte(); string(a.name); pose(a.pose);
+        if (!a.section[0] || !a.visual[0] || !a.name[0] || (a.addons & ~7)) ok = false;
     }
     bool done() const { return ok && offset == length; }
 };

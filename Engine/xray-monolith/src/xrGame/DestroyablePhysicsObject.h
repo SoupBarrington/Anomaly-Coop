@@ -29,6 +29,7 @@ public:
 	virtual void shedule_Update(u32 dt);
 	virtual bool CanRemoveObject();
 	virtual void OnChangeVisual();
+	void BreakRemote();
 protected:
 	void Destroy();
 private:

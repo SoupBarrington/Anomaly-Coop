@@ -185,6 +185,11 @@ public:
     void clear() { local_.clear();host_.clear();retired_.clear();scope_=Scope{};observed_=0;failed_=false; }
     bool active() const { return scope_.valid(); }
     Scope scope() const { return scope_; }
+    uint32_t host_life(uint16_t local) const
+    {
+        const auto found = local_.find(local);
+        return found == local_.end() ? 0 : found->second.row.life;
+    }
     // Immutable identity, independent of a later ownership change. Also usable
     // during loading once this particular record has been observed.
     bool life_domain(uint16_t local,uint32_t life,ObjectDomain& domain) const

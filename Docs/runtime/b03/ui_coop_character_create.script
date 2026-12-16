@@ -191,6 +191,38 @@ function apply(name, faction, spawn, icon, gear, position, yaw, returning, cash)
     end
     return true
 end
+function map_ready()
+    return db.actor ~= nil and alife() ~= nil
+end
+function apply_on_map(name, faction, icon, gear, cash)
+    if not db.actor or not alife() then return false end
+    local actor = db.actor
+    local remove = {}
+    actor:iterate_inventory(function(owner,item) remove[#remove+1] = item:id(); return false end, actor)
+    pending = {items=str_explode(gear,","), removed=remove, phase=0, cash=cash}
+    printf("* coop travel identity name=%s faction=%s removing=%s kit=%s", name, faction, #remove, #pending.items)
+    for _, id in ipairs(remove) do
+        local object = alife():object(id)
+        if object then
+            alife_release(object)
+        else
+            local runtime = level.object_by_id(id)
+            local owner = runtime and runtime:parent()
+            if runtime and owner and owner:id() == actor:id() then
+                runtime:destroy_object()
+            end
+        end
+    end
+    local se_actor = alife():actor()
+    se_actor:set_character_name(name)
+    se_actor:set_profile_name("actor_" .. faction)
+    actor:set_character_community("actor_" .. faction,0,0)
+    actor:set_character_icon(icon)
+    alife_storage_manager.get_state().default_faction = faction
+    local here = actor:position()
+    printf("* coop travel identity stays=(%s,%s,%s)", here.x, here.y, here.z)
+    return true
+end
 function applied()
     if not pending or not db.actor then printf("! coop inventory apply: missing pending state or actor"); return -1 end
     if pending.phase == 0 then

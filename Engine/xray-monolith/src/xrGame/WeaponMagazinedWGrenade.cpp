@@ -6,6 +6,7 @@
 #include "xrserver_objects_alife_items.h"
 #include "ExplosiveRocket.h"
 #include "Actor.h"
+#include "coop_muzzle.h"
 #include "xr_level_controller.h"
 #include "level.h"
 #include "object_broker.h"
@@ -472,6 +473,8 @@ void CWeaponMagazinedWGrenade::LaunchGrenade()
 		};
 
 		d.normalize();
+		if (Actor() && H_Parent() == Actor() && Actor()->g_Alive() && Actor()->inventory().ActiveItem() == this)
+			coop_muzzle_note(1, d.x, d.y, d.z);
 #ifdef CROCKETLAUNCHER_CHANGE
 		d.mul(launch_speed);
 #else

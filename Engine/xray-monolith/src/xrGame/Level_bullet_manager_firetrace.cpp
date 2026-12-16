@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "coop_shot_game.h"
+#include "coop_world.h"
 #include "Level_Bullet_Manager.h"
 #include "entity.h"
 #include "../xrEngine/gamemtllib.h"
@@ -23,6 +24,7 @@
 #include "ik/math3d.h"
 #include "actor.h"
 #include "ai/monsters/basemonster/base_monster.h"
+#include "BreakableObject.h"
 #include "script_game_object.h"
 
 //константы ShootFactor, определяющие 
@@ -304,6 +306,10 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
 
 	SBullet_Hit hit_param = E.hit_result;
 	const char* peer = coop_shot::impact(E.bullet.m_dwID,E.R.O->ID(),E.R.element,hit_param.power);
+	// A remote bullet is not a creature hit. The mirror already dropped its own GE_HIT,
+	// so this is the one hit the wooden box receives.
+	const bool breakable = !peer && !E.bullet.flags.allow_sendhit &&
+		coop_shot::remote(E.bullet.m_dwID) && smart_cast<CBreakableObject*>(E.R.O);
 
 	// object-space
 	//вычислить координаты попадания
@@ -329,7 +335,7 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
 	}
 
 	//отправить хит пораженному объекту
-	if ((E.bullet.flags.allow_sendhit || peer) && !E.Repeated)
+	if ((E.bullet.flags.allow_sendhit || peer || breakable) && !E.Repeated)
 	{
 		//-------------------------------------------------
 		bool AddStatistic = false;

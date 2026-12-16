@@ -5,6 +5,7 @@
 #include "coop_stalker_view.h"
 #include "coop_harvest.h"
 #include "coop_replica.h"
+#include "coop_muzzle.h"
 #include "coop_identity.h"
 #include "coop_world.h"
 #include "coop_character_protocol.h"
@@ -13,6 +14,15 @@
 #include "coop_journal_transfer.h"
 #include "coop_window_replay.h"
 #include "Level.h"
+#include "gameobject.h"
+#include "ai_object_location.h"
+#include "level_bullet_manager.h"
+#include "ai_space.h"
+#include "alife_simulator.h"
+#include "alife_object_registry.h"
+#include "alife_graph_registry.h"
+#include "game_graph.h"
+#include "../xrServerEntities/xrServer_Objects_ALife_Monsters.h"
 #include "xrServer.h"
 #include "../xrEngine/xr_ioconsole.h"
 #include "../xrEngine/xr_ioc_cmd.h"
@@ -26,7 +36,7 @@
 // Длина не включает сами 4 байта заголовка.
 // Номера 1-8 сохранены, 9 — подтверждение резерва id в обе стороны.
 
-static const u16 COOP_PROTO = 69;
+static const u16 COOP_PROTO = 100; // 100 stores where a foreign-map creature died; 99 kept the host copy at its old A-Life point
 static const u16 COOP_PORT = 5447;
 static const u16 COOP_MAP_ID = 1;
 static const u32 COOP_ID_BYTES = 8192;
@@ -75,7 +85,10 @@ enum CoopMsg : u16
     MSG_CHARACTER_READY = 24,
     MSG_TAIL_BEGIN=25, MSG_TAIL_CHUNK=26, MSG_TAIL_END=27, MSG_TAIL_APPLIED=29,
     MSG_PICKUP_REQUEST=30, MSG_PICKUP_RESULT=31, MSG_PICKUP_ACK=32, MSG_PICKUP_RECOVER=33,
-    MSG_SHOT=34, MSG_SHOT_RESULT=35, MSG_MEDKIT_RETURN=36, MSG_STALKER_VIEW=37, MSG_HARVEST=38
+    MSG_SHOT=34, MSG_SHOT_RESULT=35, MSG_MEDKIT_RETURN=36, MSG_STALKER_VIEW=37, MSG_HARVEST=38,
+    MSG_MUZZLE=39, MSG_TRAVEL=40, MSG_TRAVEL_GRANT=41,
+    MSG_TRAVEL_PACKAGE=42, MSG_TRAVEL_CHUNK=43, MSG_TRAVEL_ARRIVED=44, MSG_BREAK=45,
+    MSG_MAP_DEATH=46, MSG_MIRROR_READY=47
 };
 
 enum CoopRefuse : u16
@@ -142,6 +155,77 @@ static bool g_session_host = false;
 static bool g_wsa = false;
 static bool g_have_other = false;
 static coop_wire::Appearance g_remote_appearance;
+static coop_wire::Appearance g_sent_look;
+static bool g_have_sent_look = false;
+static u32 g_muzzle_seq = 0;
+static u32 g_muzzle_seen = 0;
+struct CoopNamedMap { char level[64]; u16 authority; };
+static CoopNamedMap g_named_maps[10];
+static unsigned g_named_count = 0;
+static char g_travel_last[64] = {};
+static u32 g_travel_at = 0;
+static std::vector<u8> g_travel_bytes;
+static char g_travel_level[64] = {};
+static char g_travel_expect_level[64] = {};
+static u32 g_travel_sent = 0;
+static u32 g_travel_total = 0;
+static u32 g_travel_objects = 0;
+static u32 g_travel_granted = 0;
+static u32 g_travel_crc = 0;
+static bool g_travel_hold = false;
+static bool g_travel_header_sent = false;
+static bool g_travel_expect = false;
+static bool g_travel_loading = false;
+static bool g_travel_disconnected = false;
+static bool g_travel_started = false;
+static bool g_travel_announced = false;
+static bool g_travel_identity = false;
+static bool g_travel_identity_waiting = false;
+static u32 g_travel_identity_at = 0;
+static bool g_travel_mismatch = false;
+static bool g_travel_authority = false;
+static bool g_travel_pending = false;
+static bool g_peer_away = false;
+static char g_return_level[64] = {};
+static bool g_arrival_valid = false;
+static float g_arrival_x = 0, g_arrival_y = 0, g_arrival_z = 0, g_arrival_yaw = 0;
+static char g_arrival_level[64] = {};
+static bool g_return_loading = false;
+static bool g_return_disconnected = false;
+static bool g_return_ready = false;
+extern string_path g_last_saved_game;
+
+static void reset_travel_wire()
+{
+    std::vector<u8>().swap(g_travel_bytes);
+    g_travel_level[0] = 0;
+    g_travel_expect_level[0] = 0;
+    g_travel_sent = 0;
+    g_travel_total = 0;
+    g_travel_objects = 0;
+    g_travel_granted = 0;
+    g_travel_crc = 0;
+    g_travel_hold = false;
+    g_travel_header_sent = false;
+    g_travel_expect = false;
+    g_travel_loading = false;
+    g_travel_disconnected = false;
+    g_travel_started = false;
+    g_travel_announced = false;
+    g_travel_identity = false;
+    g_travel_identity_waiting = false;
+    g_travel_identity_at = 0;
+    g_travel_mismatch = false;
+    g_travel_authority = false;
+    g_travel_pending = false;
+    g_peer_away = false;
+    g_return_level[0] = 0;
+    g_arrival_valid = false;
+    g_arrival_level[0] = 0;
+    g_return_loading = false;
+    g_return_disconnected = false;
+    g_return_ready = false;
+}
 static u32 g_last_pose = 0;
 static u32 g_last_stalker_view=0;
 static bool g_local_dead = false;
@@ -357,6 +441,26 @@ static void wr_u16(u8* p, u16 v)
 	p[1] = (u8)((v >> 8) & 0xff);
 }
 
+static u32 rd_u32(const u8* p)
+{
+	return u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24);
+}
+
+static void wr_u32(u8* p, u32 v)
+{
+	p[0] = u8(v); p[1] = u8(v >> 8); p[2] = u8(v >> 16); p[3] = u8(v >> 24);
+}
+
+static void wr_float(u8* p, float value)
+{
+	u32 bits; memcpy(&bits, &value, 4); wr_u32(p, bits);
+}
+
+static float rd_float(const u8* p)
+{
+	u32 bits = rd_u32(p); float value; memcpy(&value, &bits, 4); return value;
+}
+
 // Имя уровня — точная строка Level().name(). Пустая строка значит, что карты нет.
 static const char* current_level_name()
 {
@@ -557,7 +661,7 @@ namespace coop_shot
 {
 void submit(uint16_t local,const char* weapon,uint8_t ammo_type,const std::array<float,3>& origin,const std::array<float,3>& direction)
 {
-    if (g_session_host || g_peer.phase!=PH_LIVE || !g_window_active || !g_character_valid || g_local_dead ||
+    if (g_session_host || g_travel_authority || g_peer.phase!=PH_LIVE || !g_window_active || !g_character_valid || g_local_dead ||
         !g_shots.next || g_shots.pending.size()>=16) return;
     if (!weapon || !*weapon) return;
     Input shot{g_world_scope,pickup_snapshot(),g_shots.next,origin,direction,0,ammo_type};
@@ -700,8 +804,14 @@ static bool receive(u16 type,const u8* body,u16 size)
             decision=Decision::Fired;
             --rounds;
             g_shots.interval=entry.interval_ms;g_shots.fired=true;g_shots.last_fire=fire_stamp;
+            float mx = 0.f, my = 0.f, mz = 0.f;
+            const bool muzzle = coop_replica_fire_point(0, mx, my, mz);
+            Fvector tracer; tracer.set(mx, my, mz);
             for (const auto bullet:bullets)
+            {
                 g_peer_bullets.emplace(bullet,PeerBullet{shot.scope,g_peer_identity,shot.number,{}});
+                if (muzzle) Level().BulletManager().SetTracerStart(bullet, tracer);
+            }
             g_shots.granted.emplace(shot.number,input);
         }
     }
@@ -724,6 +834,11 @@ const char* impact(u32 bullet,u16 target,int bone,float power)
     if (!life || bone<0 || !std::isfinite(power) || power<=0 || !found->second.targets.insert(life).second) return nullptr;
     Msg("* coop shot contact number=%u life=%u bone=%d power=%f",found->second.number,life,bone,power);
     return found->second.identity.c_str();
+}
+bool remote(u32 bullet)
+{
+    const auto found=g_peer_bullets.find(bullet);
+    return found!=g_peer_bullets.end() && found->second.scope==g_world_scope;
 }
 void removed(u32 bullet) { g_peer_bullets.erase(bullet); }
 }
@@ -1027,6 +1142,14 @@ static void become_idle()
 	g_map_owner = 0;
 	g_next_player = 1;
 	g_remote_appearance = coop_wire::Appearance();
+	g_sent_look = coop_wire::Appearance();
+	g_have_sent_look = false;
+	g_muzzle_seq = 0;
+	g_muzzle_seen = 0;
+	g_named_count = 0;
+	g_travel_last[0] = 0;
+	g_travel_at = 0;
+	reset_travel_wire();
 	g_last_pose = 0;
 	g_local_dead = false;
 	g_remote_dead = false;
@@ -1085,6 +1208,7 @@ static void on_peer_lost()
 	g_self_replica = g_other_replica = u16(-1);
 	// The host keeps all issued numbers held until its session is Closed.
 	g_state = ST_HOSTING;
+	reset_travel_wire();
 }
 
 // После последнего кадра закрываем только отправку и дочитываем вход.
@@ -1388,7 +1512,701 @@ static bool send_appearance()
         on_peer_lost();
         return false;
     }
+    g_sent_look = appearance;
+    g_have_sent_look = true;
     g_peer.phase = PH_WAIT_APPEARANCE;
+    Msg("* coop look sent visual=%s outfit=%s item=%s addons=%u", appearance.visual,
+        appearance.outfit[0] ? appearance.outfit : "none", appearance.item[0] ? appearance.item : "none", appearance.addons);
+    return true;
+}
+
+static bool same_look(const coop_wire::Appearance& a, const coop_wire::Appearance& b)
+{
+    return !xr_strcmp(a.visual, b.visual) && !xr_strcmp(a.outfit, b.outfit) &&
+        !xr_strcmp(a.item, b.item) && a.addons == b.addons;
+}
+
+static bool travel_name_ok(const char* level)
+{
+    if (!level || !level[0] || xr_strlen(level) >= 64) return false;
+    for (const char* p = level; *p; ++p)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_'))
+            return false;
+    return true;
+}
+
+static const char* travel_word(u8 role)
+{
+    if (role == 1) return "authority";
+    if (role == 2) return "mirror";
+    return "denied";
+}
+
+static bool travel_census(const char* level, u32& count)
+{
+    count = 0;
+    if (!ai().get_alife() || !ai().get_game_graph()) return false;
+    const CGameGraph& graph = ai().game_graph();
+    const auto& registry = ai().alife().objects().objects();
+    for (auto it = registry.begin(); it != registry.end(); ++it)
+    {
+        const CSE_ALifeDynamicObject* object = it->second;
+        if (!object || object->m_tGraphID >= graph.header().vertex_count()) continue;
+        const auto* vertex = graph.vertex(object->m_tGraphID);
+        if (!vertex) continue;
+        const char* name = *graph.header().level(vertex->level_id()).name();
+        if (name && !xr_strcmp(name, level)) ++count;
+    }
+    return true;
+}
+
+static void show_travel(u8 role, const char* level, u16 player, u32 objects)
+{
+    Msg("* coop travel %s level=%s player=%u objects=%u", travel_word(role), level, player, objects);
+}
+
+static u8 decide_travel(const char* level, u16 player)
+{
+    if (!g_session_host || !player || !travel_name_ok(level)) return 0;
+    // The session host already runs this map. A player who walks back is its mirror.
+    if (!xr_strcmp(level, g_level)) return 2;
+    for (unsigned i = 0; i < g_named_count; ++i)
+        if (!xr_strcmp(g_named_maps[i].level, level))
+            return g_named_maps[i].authority == player ? 1 : 2;
+    if (g_named_count >= 10) return 0;
+    xr_strcpy(g_named_maps[g_named_count].level, level);
+    g_named_maps[g_named_count].authority = player;
+    ++g_named_count;
+    return 1;
+}
+
+static void undo_travel(const char* level, u16 player)
+{
+    if (!g_named_count) return;
+    CoopNamedMap& last = g_named_maps[g_named_count - 1];
+    if (last.authority == player && !xr_strcmp(last.level, level)) --g_named_count;
+}
+
+static void release_remote_authority()
+{
+    unsigned kept = 0;
+    for (unsigned i = 0; i < g_named_count; ++i)
+        if (g_named_maps[i].authority != g_other)
+            g_named_maps[kept++] = g_named_maps[i];
+    g_named_count = kept;
+}
+
+static void begin_mirror_return(const char* level)
+{
+    if (g_return_loading || g_travel_loading || !travel_name_ok(level)) return;
+    xr_strcpy(g_return_level, level);
+    xr_strcpy(g_level, level);
+    g_travel_authority = false;
+    g_travel_expect = false;
+    g_window_active = false;
+    // The first join already finished its kit and cleared the script pending state.
+    // Leaving this set makes the return call applied() with nothing to apply.
+    g_character_applying = false;
+    g_return_loading = true;
+    g_return_disconnected = false;
+    g_return_ready = false;
+    if (!g_arrival_valid || xr_strcmp(g_arrival_level, level))
+        g_arrival_valid = false;
+    Msg("* coop travel mirror load level=%s", level);
+    if (g_arrival_valid)
+        Msg("* coop travel mirror point level=%s at=(%.2f,%.2f,%.2f)", level, g_arrival_x, g_arrival_y, g_arrival_z);
+}
+
+static bool send_travel_bytes(u16 type, const u8* body, u16 size)
+{
+    if (g_peer.sock == INVALID_SOCKET || g_peer.out_len) return false;
+    if (!queue_frame(type, body, size)) return false;
+    if (!flush_peer()) { on_peer_lost(); return false; }
+    return true;
+}
+
+static bool send_travel_grant(u8 role, const char* level, u32 objects)
+{
+    const unsigned n = xr_strlen(level);
+    u8 body[70];
+    body[0] = role;
+    body[1] = u8(n);
+    memcpy(body + 2, level, n);
+    wr_u32(body + 2 + n, objects);
+    return send_travel_bytes(MSG_TRAVEL_GRANT, body, u16(6 + n));
+}
+
+static bool travel_channel_idle()
+{
+    if (g_peer.out_len) return false;
+    if (!g_window_active) return true;
+    return g_world_phase == W_LOADED;
+}
+
+static bool object_level_name(const CSE_ALifeDynamicObject* object, const char*& name)
+{
+    name = nullptr;
+    if (!object || !ai().get_game_graph()) return false;
+    const CGameGraph& graph = ai().game_graph();
+    if (object->m_tGraphID >= graph.header().vertex_count()) return false;
+    const auto* vertex = graph.vertex(object->m_tGraphID);
+    if (!vertex) return false;
+    name = *graph.header().level(vertex->level_id()).name();
+    return name && name[0];
+}
+
+bool coop_level_frozen_object(CSE_ALifeDynamicObject* object)
+{
+    if (!object || g_state == ST_IDLE) return false;
+    const char* name = nullptr;
+    if (!object_level_name(object, name)) return false;
+    if (!xr_strcmp(name, g_level)) return false;
+    if (g_travel_authority) return true;
+    if (!g_session_host || (!g_travel_hold && !g_peer_away)) return false;
+    for (unsigned i = 0; i < g_named_count; ++i)
+        if (!xr_strcmp(g_named_maps[i].level, name)) return true;
+    return false;
+}
+
+bool coop_schedulable_blocked(CSE_ALifeSchedulable* schedulable)
+{
+    if (!schedulable || g_state == ST_IDLE) return false;
+    if (!g_travel_authority && (!g_session_host || (!g_travel_hold && !g_peer_away))) return false;
+    auto* object = smart_cast<CSE_ALifeDynamicObject*>(schedulable->base());
+    return object && coop_level_frozen_object(object);
+}
+
+static void remember_travel_attempt(const char* level)
+{
+    xr_strcpy(g_travel_last, level);
+    g_travel_at = GetTickCount();
+}
+
+static bool write_travel_package(const char* level, u32 objects, u16 graph_id)
+{
+    if (!ai().get_alife() || !ai().get_game_graph() || !g_pGameLevel) return false;
+    CALifeSimulator& sim = const_cast<CALifeSimulator&>(ai().alife());
+    CSE_ALifeCreatureActor* actor = sim.graph().actor();
+    if (!actor) return false;
+    const CGameGraph& graph = ai().game_graph();
+    const CGameGraph::SLevel& dest_level = graph.header().level(level);
+    GameGraph::_GRAPH_ID dest = GameGraph::_GRAPH_ID(-1);
+    if (graph_id < graph.header().vertex_count())
+    {
+        const auto* hinted = graph.vertex(graph_id);
+        if (hinted && hinted->level_id() == dest_level.id()) dest = graph_id;
+    }
+    if (dest == GameGraph::_GRAPH_ID(-1))
+    {
+        Fvector origin; origin.set(0.f, 0.f, 0.f);
+        if (actor->m_tGraphID < graph.header().vertex_count())
+        {
+            const auto* current = graph.vertex(actor->m_tGraphID);
+            if (current) origin = current->game_point();
+        }
+        float best = flt_max;
+        const GameGraph::_GRAPH_ID count = graph.header().vertex_count();
+        for (GameGraph::_GRAPH_ID id = 0; id < count; ++id)
+        {
+            const auto* vertex = graph.vertex(id);
+            if (!vertex || vertex->level_id() != dest_level.id()) continue;
+            const float distance = vertex->game_point().distance_to_sqr(origin);
+            if (distance < best) { best = distance; dest = id; }
+        }
+    }
+    const auto* vertex = graph.vertex(dest);
+    if (!vertex) return false;
+    const GameGraph::_GRAPH_ID saved_graph = actor->m_tGraphID;
+    u32 packaged = objects;
+    const auto* home = saved_graph < graph.header().vertex_count() ? graph.vertex(saved_graph) : nullptr;
+    if (!home || home->level_id() != dest_level.id()) ++packaged;
+    const u32 saved_node = actor->m_tNodeID;
+    const Fvector saved_position = actor->o_Position;
+    const Fvector saved_angle = actor->o_Angle;
+    const SRotation saved_torso = actor->o_torso;
+    string_path saved_name;
+    xr_strcpy(saved_name, g_last_saved_game);
+    Level().ClientSave();
+    actor->m_tGraphID = dest;
+    actor->m_tNodeID = vertex->level_vertex_id();
+    actor->o_Position = vertex->level_point();
+    actor->o_Angle.set(0.f, 0.f, 0.f);
+    actor->o_torso.yaw = 0.f;
+    actor->o_torso.pitch = 0.f;
+    actor->o_torso.roll = 0.f;
+    sim.save("coop_travel", false);
+    actor->m_tGraphID = saved_graph;
+    actor->m_tNodeID = saved_node;
+    actor->o_Position = saved_position;
+    actor->o_Angle = saved_angle;
+    actor->o_torso = saved_torso;
+    xr_strcpy(g_last_saved_game, saved_name);
+    string_path path;
+    FS.update_path(path, "$game_saves$", "coop_travel.scop");
+    IReader* reader = FS.r_open(path);
+    if (!reader || reader->length() <= 0)
+    {
+        if (reader) FS.r_close(reader);
+        return false;
+    }
+    const u8* data = static_cast<const u8*>(reader->pointer());
+    g_travel_bytes.assign(data, data + reader->length());
+    FS.r_close(reader);
+    if (g_travel_bytes.empty() || g_travel_bytes.size() > 256u * 1024u * 1024u)
+    {
+        std::vector<u8>().swap(g_travel_bytes);
+        return false;
+    }
+    g_travel_sent = 0;
+    g_travel_header_sent = false;
+    g_travel_objects = packaged;
+    g_travel_crc = crc32(g_travel_bytes.data(), u32(g_travel_bytes.size()));
+    xr_strcpy(g_travel_level, level);
+    g_travel_hold = true;
+    Msg("* coop travel package level=%s bytes=%u objects=%u", level, u32(g_travel_bytes.size()), packaged);
+    return true;
+}
+
+static bool pump_travel_chunks()
+{
+    if (!g_travel_hold || !g_session_host || g_travel_bytes.empty()) return true;
+    if (!g_travel_header_sent)
+    {
+        if (g_peer.out_len) return true;
+        const unsigned n = xr_strlen(g_travel_level);
+        u8 header[80];
+        header[0] = u8(n);
+        memcpy(header + 1, g_travel_level, n);
+        wr_u32(header + 1 + n, g_travel_objects);
+        wr_u32(header + 5 + n, u32(g_travel_bytes.size()));
+        wr_u32(header + 9 + n, g_travel_crc);
+        if (!queue_frame(MSG_TRAVEL_PACKAGE, header, u16(13 + n))) return g_peer.out_len != 0;
+        g_travel_header_sent = true;
+        if (!flush_peer()) return false;
+        if (g_peer.out_len) return true;
+    }
+    for (unsigned budget = 0; budget != 8 && g_travel_sent < g_travel_bytes.size(); ++budget)
+    {
+        if (g_peer.out_len) return flush_peer();
+        const u32 count = (std::min)(4096u, u32(g_travel_bytes.size() - g_travel_sent));
+        u8 chunk[4100];
+        wr_u32(chunk, g_travel_sent);
+        memcpy(chunk + 4, g_travel_bytes.data() + g_travel_sent, count);
+        if (!queue_frame(MSG_TRAVEL_CHUNK, chunk, u16(count + 4))) return g_peer.out_len != 0;
+        g_travel_sent += count;
+        if (!flush_peer()) return false;
+    }
+    if (g_travel_sent == g_travel_bytes.size())
+        Msg("* coop travel package sent level=%s bytes=%u", g_travel_level, g_travel_sent);
+    return true;
+}
+
+static bool store_travel_file()
+{
+    string_path path;
+    FS.update_path(path, "$game_saves$", "coop_travel.scop");
+    IWriter* writer = FS.w_open(path);
+    if (!writer) return false;
+    writer->w(g_travel_bytes.data(), u32(g_travel_bytes.size()));
+    FS.w_close(writer);
+    FS_Path* saves = FS.get_path("$game_saves$");
+    if (saves)
+    {
+        saves->m_Flags.set(FS_Path::flNeedRescan, TRUE);
+        FS.m_Flags.set(CLocatorAPI::flNeedRescan, TRUE);
+    }
+    return true;
+}
+
+static void finish_travel_load()
+{
+    if (!g_travel_loading || g_peer.phase != PH_LIVE) return;
+    if (!g_travel_disconnected)
+    {
+        release_ids();
+        Engine.Event.Signal("KERNEL:disconnect");
+        g_travel_disconnected = true;
+        Msg("* coop travel loading level=%s bytes=%u", g_travel_level, u32(g_travel_bytes.size()));
+        return;
+    }
+    if (g_pGameLevel && ai().get_alife())
+    {
+        if (xr_strcmp(current_level_name(), g_travel_level))
+        {
+            if (!g_travel_mismatch)
+            {
+                Msg("! coop travel loaded %s, expected %s", current_level_name(), g_travel_level);
+                g_travel_mismatch = true;
+            }
+            return;
+        }
+        if (!g_travel_announced)
+        {
+            if (!g_travel_identity)
+            {
+                xr_strcpy(g_level, g_travel_level);
+                if (!g_travel_identity_at) g_travel_identity_at = GetTickCount();
+                if (u32(GetTickCount() - g_travel_identity_at) > 20000)
+                {
+                    Msg("! coop travel identity timeout before actor");
+                    on_peer_lost();
+                    return;
+                }
+                const int actor_ready = coop_character_map_ready();
+                if (actor_ready < 0)
+                {
+                    Msg("! coop travel identity script missing");
+                    on_peer_lost();
+                    return;
+                }
+                if (!actor_ready)
+                {
+                    if (!g_travel_identity_waiting)
+                    {
+                        g_travel_identity_waiting = true;
+                        Msg("* coop travel identity waiting for actor");
+                    }
+                    return;
+                }
+                if (!g_character_valid || !bind_ids() || !coop_character_apply_on_map(g_character))
+                {
+                    Msg("! coop travel identity refused name=%s", g_character_valid ? g_character.choice.name : "none");
+                    on_peer_lost();
+                    return;
+                }
+                g_travel_identity = true;
+                g_travel_identity_at = GetTickCount();
+                return;
+            }
+            if (u32(GetTickCount() - g_travel_identity_at) > 15000)
+            {
+                Msg("! coop travel identity timeout");
+                on_peer_lost();
+                return;
+            }
+            const int ready = coop_character_applied();
+            if (ready == 0) return;
+            if (ready != 1)
+            {
+                Msg("! coop travel identity failed result=%d", ready);
+                on_peer_lost();
+                return;
+            }
+            coop_character_strip_inherited_relations();
+            g_travel_authority = true;
+            g_state = ST_INMAP;
+            u32 objects = 0;
+            if (!travel_census(g_travel_level, objects)) objects = 0;
+            Msg("* coop travel loaded level=%s objects=%u granted=%u", g_travel_level, objects, g_travel_granted);
+            const unsigned n = xr_strlen(g_travel_level);
+            u8 body[70];
+            body[0] = u8(n);
+            memcpy(body + 1, g_travel_level, n);
+            wr_u32(body + 1 + n, objects);
+            if (g_peer.out_len || !queue_frame(MSG_TRAVEL_ARRIVED, body, u16(5 + n)) || !flush_peer()) return;
+            g_travel_announced = true;
+            g_travel_loading = false;
+            std::vector<u8>().swap(g_travel_bytes);
+        }
+        return;
+    }
+    if (!g_travel_started && !g_pGameLevel)
+    {
+        Console->Execute("start server(coop_travel/single/alife/load)");
+        g_travel_started = true;
+    }
+}
+
+static bool travel_quiet(u16 type)
+{
+    if (!g_travel_loading && !g_travel_authority && !g_peer_away) return false;
+    switch (type)
+    {
+    case MSG_LEAVE:
+    case MSG_SESSION_CLOSE:
+    case MSG_BOOT_HEARTBEAT:
+    case MSG_TRAVEL:
+    case MSG_TRAVEL_GRANT:
+    case MSG_TRAVEL_PACKAGE:
+    case MSG_TRAVEL_CHUNK:
+    case MSG_TRAVEL_ARRIVED:
+    case MSG_BREAK:
+    case MSG_MAP_DEATH:
+    case MSG_MIRROR_READY:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool coop_session_holds_level()
+{
+    return g_travel_loading || g_return_loading;
+}
+
+bool coop_break_authority()
+{
+    if (g_peer.phase != PH_LIVE || g_travel_loading) return false;
+    if (g_session_host) return !g_peer_away;
+    return g_travel_authority;
+}
+
+void coop_map_death_send(u16 id)
+{
+    if (g_session_host || !g_travel_authority || g_travel_loading || g_peer.phase != PH_LIVE || !id) return;
+    if (!ai().get_alife()) return;
+    auto* object = ai().alife().objects().object(id, true);
+    auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(object);
+    if (!creature || smart_cast<CSE_ALifeCreatureActor*>(object) || creature->g_Alive()) return;
+    const char* name = nullptr;
+    if (!object_level_name(object, name) || xr_strcmp(name, g_level)) return;
+    const u16 killer = creature->get_killer_id();
+    Fvector pos = object->o_Position;
+    float yaw = object->o_Angle.y;
+    u32 node = object->m_tNodeID;
+    u16 graph = object->m_tGraphID;
+    if (g_pGameLevel)
+    {
+        if (auto* live = smart_cast<CGameObject*>(Level().Objects.net_Find(id)))
+        {
+            pos = live->Position();
+            float pitch = 0.f;
+            live->Direction().getHP(yaw, pitch);
+            const u32 live_node = live->ai_location().level_vertex_id();
+            if (live_node != u32(-1)) node = live_node;
+            const u16 live_graph = live->ai_location().game_vertex_id();
+            if (live_graph != u16(-1)) graph = live_graph;
+        }
+    }
+    u8 body[26];
+    wr_u16(body, id);
+    wr_u16(body + 2, killer);
+    wr_float(body + 4, pos.x);
+    wr_float(body + 8, pos.y);
+    wr_float(body + 12, pos.z);
+    wr_float(body + 16, yaw);
+    wr_u32(body + 20, node);
+    wr_u16(body + 24, graph);
+    if (g_peer.out_len || !queue_frame(MSG_MAP_DEATH, body, sizeof(body)))
+    {
+        Msg("! coop map death outbound full id=%u", unsigned(id));
+        return;
+    }
+    Msg("* coop map death sent id=%u section=%s level=%s killer=%u at=(%.2f,%.2f,%.2f)%s", unsigned(id),
+        object->s_name.c_str(), name, unsigned(killer), pos.x, pos.y, pos.z, killer == id ? " self" : "");
+    if (!flush_peer()) on_peer_lost();
+}
+
+static void note_map_death_self(u16 id, u16 killer)
+{
+    const char* section = "?";
+    const char* name = "?";
+    if (ai().get_alife())
+    {
+        auto* object = ai().alife().objects().object(id, true);
+        if (object)
+        {
+            section = object->s_name.c_str();
+            const char* level_name = nullptr;
+            if (object_level_name(object, level_name)) name = level_name;
+        }
+    }
+    Msg("* coop map death self id=%u section=%s level=%s killer=%u", unsigned(id), section, name, unsigned(killer));
+}
+
+static void place_map_death(CSE_ALifeDynamicObject* object, const char* level_name, float x, float y, float z, float yaw, u32 node, u16 graph_id)
+{
+    const bool finite = x == x && y == y && z == z && yaw == yaw &&
+        fabsf(x) <= 100000.f && fabsf(y) <= 100000.f && fabsf(z) <= 100000.f;
+    if (!finite)
+    {
+        Msg("* coop map death pose kept id=%u", unsigned(object->ID));
+        return;
+    }
+    auto& sim = const_cast<CALifeSimulator&>(ai().alife());
+    const CGameGraph& graph = ai().game_graph();
+    const CGameGraph::SLevel& level = graph.header().level(level_name);
+    Fvector at; at.set(x, y, z);
+    GameGraph::_GRAPH_ID dest = GameGraph::_GRAPH_ID(-1);
+    if (graph_id < graph.header().vertex_count())
+    {
+        const auto* hinted = graph.vertex(graph_id);
+        if (hinted && hinted->level_id() == level.id()) dest = graph_id;
+    }
+    if (dest == GameGraph::_GRAPH_ID(-1))
+    {
+        float best = flt_max;
+        const GameGraph::_GRAPH_ID count = graph.header().vertex_count();
+        for (GameGraph::_GRAPH_ID id = 0; id < count; ++id)
+        {
+            const auto* vertex = graph.vertex(id);
+            if (!vertex || vertex->level_id() != level.id()) continue;
+            const float distance = vertex->level_point().distance_to_sqr(at);
+            if (distance < best) { best = distance; dest = id; }
+        }
+    }
+    if (dest != GameGraph::_GRAPH_ID(-1) && dest != object->m_tGraphID && !object->m_bOnline)
+    {
+        sim.graph().remove(object, object->m_tGraphID, false);
+        sim.graph().add(object, dest, false);
+    }
+    object->o_Position = at;
+    if (node != u32(-1)) object->m_tNodeID = node;
+    auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(object);
+    if (creature && fabsf(yaw) <= 100.f)
+    {
+        creature->o_Angle.y = yaw;
+        creature->o_torso.yaw = yaw;
+        creature->o_model = yaw;
+    }
+    if (auto* monster = smart_cast<CSE_ALifeMonsterAbstract*>(object))
+        monster->m_tNextGraphID = monster->m_tPrevGraphID = object->m_tGraphID;
+}
+
+static void apply_map_death(u16 id, float x, float y, float z, float yaw, u32 node, u16 graph_id)
+{
+    if (!g_session_host || !g_peer_away || !id || !ai().get_alife() || !ai().get_game_graph())
+    {
+        Msg("* coop map death missed id=%u", unsigned(id));
+        return;
+    }
+    auto* object = ai().alife().objects().object(id, true);
+    auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(object);
+    const char* name = nullptr;
+    if (!creature || smart_cast<CSE_ALifeCreatureActor*>(object) || !object_level_name(object, name) || !xr_strcmp(name, g_level))
+    {
+        Msg("* coop map death missed id=%u", unsigned(id));
+        return;
+    }
+    bool owned = false;
+    for (unsigned i = 0; i < g_named_count; ++i)
+        if (g_named_maps[i].authority == g_other && !xr_strcmp(g_named_maps[i].level, name))
+            owned = true;
+    if (!owned)
+    {
+        Msg("* coop map death missed id=%u level=%s", unsigned(id), name);
+        return;
+    }
+    if (!creature->g_Alive())
+    {
+        Msg("* coop map death already id=%u section=%s level=%s", unsigned(id), object->s_name.c_str(), name);
+        return;
+    }
+    place_map_death(object, name, x, y, z, yaw, node, graph_id);
+    auto& sim = const_cast<CALifeSimulator&>(ai().alife());
+    auto* actor = sim.graph().actor();
+    if (actor) creature->set_killer_id(actor->ID);
+    sim.on_death(object, actor);
+    Msg("* coop map death applied id=%u section=%s level=%s at=(%.2f,%.2f,%.2f)", unsigned(id), object->s_name.c_str(), name,
+        object->o_Position.x, object->o_Position.y, object->o_Position.z);
+}
+
+void coop_break_send(u8 kind, u32 life, float power, u8 hit_type)
+{
+    if (g_peer.phase != PH_LIVE || g_peer.sock == INVALID_SOCKET || !life || (kind != 1 && kind != 2)) return;
+    u8 body[10];
+    body[0] = kind;
+    wr_u32(body + 1, life);
+    u16 len = 5;
+    if (kind == 1)
+    {
+        wr_float(body + 5, power);
+        body[9] = hit_type;
+        len = 10;
+    }
+    if (!queue_frame(MSG_BREAK, body, len))
+    {
+        Msg("! coop break outbound full life=%u", life);
+        return;
+    }
+    if (!flush_peer()) on_peer_lost();
+}
+
+bool coop_remote_player_near(float x, float y, float z, float radius)
+{
+    if (!g_session_host || g_peer_away || g_peer.phase!=PH_LIVE || !g_character_valid || !g_pickup.have_pose || radius<0.f)
+        return false;
+    if (u32(GetTickCount()-g_pickup.last_pose)>2000) return false;
+    const float dx=g_character.x-x, dy=g_character.y-y, dz=g_character.z-z;
+    return dx*dx+dy*dy+dz*dz <= radius*radius;
+}
+
+void coop_travel_touch(const char* level, u16 graph, float x, float y, float z, float yaw)
+{
+    if (g_peer.phase != PH_LIVE || g_local_dead || !travel_name_ok(level) || g_travel_loading) return;
+    const u32 now = GetTickCount();
+    if (!xr_strcmp(level, g_travel_last) && u32(now - g_travel_at) < 5000) return;
+    if (g_peer.out_len) return;
+    if (g_session_host)
+    {
+        u32 objects = 0;
+        if (!travel_census(level, objects))
+        {
+            Msg("! coop travel registry unavailable");
+            remember_travel_attempt(level);
+            return;
+        }
+        const unsigned before = g_named_count;
+        const u8 role = decide_travel(level, g_player);
+        if (g_peer.sock != INVALID_SOCKET && !send_travel_grant(role, level, objects))
+        {
+            if (role == 1 && g_named_count != before) undo_travel(level, g_player);
+            return;
+        }
+        remember_travel_attempt(level);
+        show_travel(role, level, g_player, objects);
+        return;
+    }
+    u8 body[67];
+    const unsigned n = xr_strlen(level);
+    body[0] = u8(n);
+    memcpy(body + 1, level, n);
+    wr_u16(body + 1 + n, graph);
+    if (!send_travel_bytes(MSG_TRAVEL, body, u16(3 + n))) return;
+    g_travel_pending = true;
+    const bool finite = x == x && y == y && z == z && yaw == yaw &&
+        fabsf(x) <= 100000.f && fabsf(y) <= 100000.f && fabsf(z) <= 100000.f;
+    if (finite)
+    {
+        g_arrival_valid = true;
+        g_arrival_x = x; g_arrival_y = y; g_arrival_z = z;
+        g_arrival_yaw = fabsf(yaw) <= 100.f ? yaw : 0.f;
+        xr_strcpy(g_arrival_level, level);
+        Msg("* coop travel arrival level=%s at=(%.2f,%.2f,%.2f)", level, x, y, z);
+    }
+    remember_travel_attempt(level);
+}
+
+void coop_muzzle_note(uint8_t mode, float x, float y, float z)
+{
+    if (g_peer.phase != PH_LIVE || g_local_dead || g_peer.sock == INVALID_SOCKET || mode > 1 || g_peer.out_len)
+        return;
+    const float squared = x * x + y * y + z * z;
+    if (!std::isfinite(squared) || std::fabs(squared - 1.f) > .02f) return;
+    u8 body[17];
+    const u32 seq = g_muzzle_seq + 1;
+    wr_u32(body, seq);
+    body[4] = mode;
+    wr_float(body + 5, x); wr_float(body + 9, y); wr_float(body + 13, z);
+    if (!queue_frame(MSG_MUZZLE, body, sizeof(body))) return;
+    g_muzzle_seq = seq;
+    if (!flush_peer()) on_peer_lost();
+}
+
+static bool send_live_look()
+{
+    coop_wire::Appearance appearance;
+    if (!coop_capture_appearance(appearance)) return true;
+    if (g_have_sent_look && same_look(appearance, g_sent_look)) return true;
+    if (!coop_validate_appearance(appearance)) return true;
+    u8 body[1024];
+    coop_wire::Writer writer(body, sizeof(body));
+    writer.appearance(appearance);
+    if (!writer.ok || !queue_frame(MSG_APPEARANCE, body, u16(writer.size))) return false;
+    g_sent_look = appearance;
+    g_have_sent_look = true;
+    Msg("* coop look sent visual=%s outfit=%s item=%s addons=%u", appearance.visual,
+        appearance.outfit[0] ? appearance.outfit : "none", appearance.item[0] ? appearance.item : "none", appearance.addons);
     return true;
 }
 
@@ -1438,8 +2256,6 @@ static bool finish_window_application()
         u8 ack[48];CopyMemory(ack,cp.data(),32);coop_world_wire::put(ack+32,g_tail_after,8);coop_world_wire::put(ack+40,g_tail_head,8);
         if(!queue_frame(MSG_TAIL_APPLIED,ack,48))return false;
         g_world_phase=live?W_LOADED:W_WAIT_CONFIRM;
-        Msg("* coop window applied snapshot=%llu after=%llu head=%llu records=%u live=%u",
-            (unsigned long long)g_tail_range.checkpoint.snapshot_id,(unsigned long long)g_tail_after,(unsigned long long)g_tail_head,unsigned(g_tail_range.records.size()),live?1:0);
     return true;
 }
 static bool receive_window(u16 type,const u8* body,u16 size)
@@ -1482,16 +2298,22 @@ static bool receive_window(u16 type,const u8* body,u16 size)
             !coop_world_window_ack(cp,g_tail_after,g_tail_head))return false;
         if(!live && !queue_frame(MSG_WORLD_CONFIRMED,nullptr,0))return false;
         g_world_phase=W_LOADED;
-        Msg("* coop window ACK snapshot=%llu after=%llu head=%llu live=%u",(unsigned long long)cp.snapshot_id,
-            (unsigned long long)g_tail_after,(unsigned long long)g_tail_head,live?1:0);return true;
+        return true;
     }
     return false;
 }
 
 static bool handle_frame(u16 type, const u8* body, u16 body_len)
 {
-    if (g_session_host && !coop_world_window_ok()) { Msg("! coop bootstrap journal tail lost; reconnect required");on_peer_lost();return false; }
+    if (g_session_host && !coop_world_window_ok()) {
+        if (!g_peer_away) { Msg("! coop bootstrap journal tail lost; reconnect required"); on_peer_lost(); return false; }
+        coop_world_window_release();
+        g_window_active = false;
+        Msg("* coop window parked reason=tail");
+        if (!coop_world_window_ok()) { on_peer_lost(); return false; }
+    }
     if(type==MSG_TAIL_BEGIN || type==MSG_TAIL_CHUNK || type==MSG_TAIL_END || type==MSG_TAIL_APPLIED) {
+        if (g_travel_loading || g_travel_authority || (g_return_loading && !g_window_active)) return true;
         if(g_window_active && (g_peer.phase==PH_WAIT_WORLD || g_peer.phase==PH_LIVE) && receive_window(type,body,body_len)) {
             g_boot_received=GetTickCount();return true;
         }
@@ -1590,15 +2412,21 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
                 valid = g_bundle.begin(g_world_scope,body,body_len,g_world);
             }
             else if (type == MSG_WORLD_CHUNK) valid = g_bundle.append(body, body_len,g_world);
-            else if (type == MSG_WORLD_END && g_bundle.finish(body_len,g_world) && coop_world_install(g_world, g_world_scope)) {
-                Msg("* coop bundle received snapshot=%llu base=%llu bytes=%u verified=1 applied=0",
-                    static_cast<unsigned long long>(g_bundle.manifest.checkpoint().snapshot_id),
-                    static_cast<unsigned long long>(g_bundle.manifest.checkpoint().base_sequence),
-                    static_cast<unsigned>(g_bundle.baseline.size()));
-                valid = coop_world::decode_snapshot_ids(g_world.files[2].data(),g_world.files[2].size(),g_client_catalog) && queue_frame(MSG_WORLD_LOADING, nullptr, 0);
-                if (valid) {
-                    g_world.clear(); g_world_phase = W_LOADING; g_state = ST_LOADING_WORLD;
-                    g_world_start_pending = true; g_world_started = GetTickCount();
+            else if (type == MSG_WORLD_END) {
+                if (!g_bundle.finish(body_len,g_world))
+                    Msg("! coop bundle finish refused");
+                else if (!coop_world_install(g_world, g_world_scope))
+                    Msg("! coop world install refused");
+                else {
+                    Msg("* coop bundle received snapshot=%llu base=%llu bytes=%u verified=1 applied=0",
+                        static_cast<unsigned long long>(g_bundle.manifest.checkpoint().snapshot_id),
+                        static_cast<unsigned long long>(g_bundle.manifest.checkpoint().base_sequence),
+                        static_cast<unsigned>(g_bundle.baseline.size()));
+                    valid = coop_world::decode_snapshot_ids(g_world.files[2].data(),g_world.files[2].size(),g_client_catalog) && queue_frame(MSG_WORLD_LOADING, nullptr, 0);
+                    if (valid) {
+                        g_world.clear(); g_world_phase = W_LOADING; g_state = ST_LOADING_WORLD;
+                        g_world_start_pending = true; g_world_started = GetTickCount();
+                    }
                 }
             }
         } else if (g_session_host && g_world_phase == W_WAIT_LOADING && type == MSG_WORLD_LOADING && !body_len) {
@@ -1724,6 +2552,7 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
 		on_peer_lost();
 		return false;
 	}
+	if (travel_quiet(type)) return true;
 	if (type == MSG_LEAVE && g_session_host && body_len == 0)
 	{
 		on_peer_lost();
@@ -1775,6 +2604,297 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
                 if (!coop_character_store(g_peer_identity,g_character)) { on_peer_lost(); return false; }
             }
         }
+        return true;
+    }
+    if (type == MSG_APPEARANCE)
+    {
+        coop_wire::Appearance appearance;
+        coop_wire::Reader reader(body, body_len);
+        reader.appearance(appearance);
+        if (!reader.done() || !coop_validate_appearance(appearance))
+        {
+            Msg("! coop live appearance rejected");
+            on_peer_lost();
+            return false;
+        }
+        if (!g_remote_dead && !coop_update_replica_appearance(appearance))
+        {
+            Msg("! coop live appearance apply failed");
+            on_peer_lost();
+            return false;
+        }
+        g_remote_appearance = appearance;
+        return true;
+    }
+    if (type == MSG_MUZZLE && body_len == 17)
+    {
+        const u32 seq = rd_u32(body);
+        const u8 mode = body[4];
+        const float x = rd_float(body + 5), y = rd_float(body + 9), z = rd_float(body + 13);
+        const float squared = x * x + y * y + z * z;
+        if (!seq || mode > 1 || !std::isfinite(squared) || std::fabs(squared - 1.f) > .02f)
+        {
+            Msg("! coop muzzle rejected");
+            on_peer_lost();
+            return false;
+        }
+        if (seq <= g_muzzle_seen) return true;
+        g_muzzle_seen = seq;
+        if (!g_remote_dead)
+        {
+            coop_play_muzzle(mode, x, y, z);
+            // The session host already flies the peer's bullet. The other screen only has this flash.
+            if (!g_session_host) coop_observer_tracer(mode, x, y, z);
+        }
+        return true;
+    }
+    if (type == MSG_BREAK)
+    {
+        const bool request = body_len == 10 && body[0] == 1;
+        const bool broken = body_len == 5 && body[0] == 2;
+        if (!request && !broken)
+        {
+            Msg("! coop break rejected");
+            on_peer_lost();
+            return false;
+        }
+        const u32 life = rd_u32(body + 1);
+        float power = 0.f;
+        u8 hit_type = 0;
+        if (request)
+        {
+            power = rd_float(body + 5);
+            hit_type = body[9];
+        }
+        if (!life || (request && (!std::isfinite(power) || power < 0.f || power > 10000.f || hit_type >= ALife::eHitTypeMax)))
+        {
+            Msg("! coop break rejected");
+            on_peer_lost();
+            return false;
+        }
+        if (request)
+        {
+            if (coop_break_authority()) coop_world_apply_break(life, power, hit_type, false);
+        }
+        else
+            coop_world_apply_break(life, 0.f, 0, true);
+        return true;
+    }
+    if (type == MSG_MAP_DEATH && g_session_host)
+    {
+        if (body_len != 26)
+        {
+            Msg("! coop map death rejected");
+            on_peer_lost();
+            return false;
+        }
+        const u16 id = rd_u16(body);
+        const u16 killer = rd_u16(body + 2);
+        const float x = rd_float(body + 4), y = rd_float(body + 8), z = rd_float(body + 12), yaw = rd_float(body + 16);
+        const u32 node = rd_u32(body + 20);
+        const u16 graph = rd_u16(body + 24);
+        if (!killer || killer == id || killer == u16(-1))
+            note_map_death_self(id, killer);
+        else
+            apply_map_death(id, x, y, z, yaw, node, graph);
+        return true;
+    }
+    if (type == MSG_TRAVEL && g_session_host)
+    {
+        char level[64];
+        if (body_len < 3 || !body[0] || body[0] != body_len - 3 || body[0] >= 64)
+        {
+            Msg("! coop travel rejected");
+            on_peer_lost();
+            return false;
+        }
+        memcpy(level, body + 1, body[0]);
+        level[body[0]] = 0;
+        const u16 graph = rd_u16(body + 1 + body[0]);
+        if (!travel_name_ok(level))
+        {
+            Msg("! coop travel rejected");
+            on_peer_lost();
+            return false;
+        }
+        u32 objects = 0;
+        if (!travel_census(level, objects))
+        {
+            Msg("! coop travel registry unavailable");
+            return true;
+        }
+        if (g_travel_hold)
+        {
+            if (!xr_strcmp(level, g_travel_level))
+                show_travel(1, level, g_other, g_travel_objects);
+            return true;
+        }
+        if (!travel_channel_idle()) return true;
+        const unsigned before = g_named_count;
+        const u8 role = decide_travel(level, g_other);
+        if (role == 1 && !write_travel_package(level, objects, graph))
+        {
+            undo_travel(level, g_other);
+            reset_travel_wire();
+            Msg("! coop travel package failed");
+            send_travel_grant(0, level, objects);
+            return true;
+        }
+        const u32 granted = (role == 1 && g_travel_hold) ? g_travel_objects : objects;
+        if (!send_travel_grant(role, level, granted))
+        {
+            if (role == 1)
+            {
+                undo_travel(level, g_other);
+                reset_travel_wire();
+            }
+            else if (g_named_count != before)
+                undo_travel(level, g_other);
+            return true;
+        }
+        show_travel(role, level, g_other, granted);
+        return true;
+    }
+    if (type == MSG_MIRROR_READY && g_session_host && !body_len)
+    {
+        if (!g_peer_away)
+        {
+            Msg("! coop mirror ready rejected");
+            on_peer_lost();
+            return false;
+        }
+        release_remote_authority();
+        g_peer_away = false;
+        g_window_active = false;
+        g_world_file = 0;
+        g_world_offset = 0;
+        g_world.clear();
+        g_world_baseline.clear();
+        g_peer.phase = PH_WAIT_WORLD;
+        g_world_phase = W_SNAPSHOT;
+        g_world_started = g_boot_received = g_boot_sent = GetTickCount();
+        Msg("* coop mirror reload level=%s player=%u", g_level, g_other);
+        return true;
+    }
+    if (type == MSG_TRAVEL_PACKAGE && !g_session_host)
+    {
+        char level[64];
+        if (body_len < 13 || !body[0] || body[0] != body_len - 13 || body[0] >= 64)
+        {
+            Msg("! coop travel package rejected");
+            on_peer_lost();
+            return false;
+        }
+        memcpy(level, body + 1, body[0]);
+        level[body[0]] = 0;
+        const u32 objects = rd_u32(body + 1 + body[0]);
+        const u32 total = rd_u32(body + 5 + body[0]);
+        const u32 crc = rd_u32(body + 9 + body[0]);
+        if (!travel_name_ok(level) || !g_travel_expect || xr_strcmp(level, g_travel_expect_level) ||
+            !total || total > 256u * 1024u * 1024u)
+        {
+            Msg("! coop travel package rejected");
+            on_peer_lost();
+            return false;
+        }
+        std::vector<u8>().swap(g_travel_bytes);
+        g_travel_bytes.reserve(total);
+        xr_strcpy(g_travel_level, level);
+        g_travel_objects = objects;
+        g_travel_total = total;
+        g_travel_crc = crc;
+        g_travel_sent = 0;
+        Msg("* coop travel package level=%s bytes=%u objects=%u", level, total, objects);
+        return true;
+    }
+    if (type == MSG_TRAVEL_CHUNK && !g_session_host)
+    {
+        if (!g_travel_expect || !g_travel_total || body_len < 4)
+        {
+            Msg("! coop travel chunk rejected");
+            on_peer_lost();
+            return false;
+        }
+        const u32 offset = rd_u32(body);
+        const u32 count = u32(body_len - 4);
+        if (offset != g_travel_bytes.size() || g_travel_bytes.size() + count > g_travel_total)
+        {
+            Msg("! coop travel chunk rejected");
+            on_peer_lost();
+            return false;
+        }
+        g_travel_bytes.insert(g_travel_bytes.end(), body + 4, body + body_len);
+        if (g_travel_bytes.size() != g_travel_total) return true;
+        if (crc32(g_travel_bytes.data(), u32(g_travel_bytes.size())) != g_travel_crc || !store_travel_file())
+        {
+            Msg("! coop travel package rejected");
+            on_peer_lost();
+            return false;
+        }
+        g_travel_expect = false;
+        g_travel_loading = true;
+        Msg("* coop travel file level=%s bytes=%u", g_travel_level, g_travel_total);
+        return true;
+    }
+    if (type == MSG_TRAVEL_ARRIVED && g_session_host)
+    {
+        char level[64];
+        if (body_len < 5 || !body[0] || body[0] != body_len - 5 || body[0] >= 64)
+        {
+            Msg("! coop travel arrived rejected");
+            on_peer_lost();
+            return false;
+        }
+        memcpy(level, body + 1, body[0]);
+        level[body[0]] = 0;
+        const u32 objects = rd_u32(body + 1 + body[0]);
+        if (!travel_name_ok(level))
+        {
+            Msg("! coop travel arrived rejected");
+            on_peer_lost();
+            return false;
+        }
+        Msg("* coop travel loaded level=%s objects=%u granted=%u", level, objects, g_travel_objects);
+        g_travel_hold = false;
+        g_peer_away = true;
+        coop_world_window_release();
+        g_window_active = false;
+        Msg("* coop window parked level=%s", level);
+        coop_destroy_replica();
+        g_other_replica = u16(-1);
+        std::vector<u8>().swap(g_travel_bytes);
+        return true;
+    }
+    if (type == MSG_TRAVEL_GRANT && !g_session_host)
+    {
+        char level[64];
+        if (body_len < 6 || body[0] > 2 || body[1] != body_len - 6 || body[1] >= 64)
+        {
+            Msg("! coop travel grant rejected");
+            on_peer_lost();
+            return false;
+        }
+        memcpy(level, body + 2, body[1]);
+        level[body[1]] = 0;
+        if (!travel_name_ok(level))
+        {
+            Msg("! coop travel grant rejected");
+            on_peer_lost();
+            return false;
+        }
+        const u32 objects = rd_u32(body + 2 + body[1]);
+        if (g_travel_pending && body[0] == 1)
+        {
+            xr_strcpy(g_travel_expect_level, level);
+            g_travel_granted = objects;
+            g_travel_expect = true;
+        }
+        else if (g_travel_pending && body[0] == 2)
+            begin_mirror_return(level);
+        else
+            g_travel_expect = false;
+        g_travel_pending = false;
+        show_travel(body[0], level, g_player, objects);
         return true;
     }
     if (type == MSG_DIED && body_len == 0)
@@ -2203,14 +3323,56 @@ void coop_tick()
 		pump_close();
 		return;
 	}
+	if (g_travel_loading)
+	{
+		if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
+			pump_peer();
+		if (g_travel_loading)
+			finish_travel_load();
+		return;
+	}
+    if (g_return_loading && !g_return_ready)
+    {
+        if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
+            pump_peer();
+        if (!g_return_loading) return;
+        if (!g_return_disconnected)
+        {
+            release_ids();
+            Engine.Event.Signal("KERNEL:disconnect");
+            g_return_disconnected = true;
+            Msg("* coop mirror unload level=%s", g_return_level);
+            return;
+        }
+        if (g_pGameLevel || g_peer.out_len) return;
+        if (!queue_frame(MSG_MIRROR_READY, nullptr, 0) || !flush_peer())
+        {
+            on_peer_lost();
+            return;
+        }
+        g_return_ready = true;
+        // The join snapshot still owns the install slot. A second WORLD_END is refused until it is released.
+        coop_world_cleanup();
+        g_world.clear();
+        g_window_replay.clear();
+        g_tail_receiver.clear();
+        g_tail_range = {};
+        g_bundle.clear();
+        g_peer.phase = PH_WAIT_WORLD;
+        g_world_phase = W_RECEIVING;
+        g_state = ST_AWAIT_WORLD;
+        g_world_started = g_boot_received = g_boot_sent = GetTickCount();
+        Msg("* coop mirror snapshot reset");
+        Msg("* coop mirror ready level=%s", g_return_level);
+    }
 	// Уход в меню и новая игра снимают уровень. Сессию закрываем, карту сами не грузим.
-	if (!g_menu_client && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
+	if (!g_menu_client && !g_return_loading && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
 	{
 		Msg("! coop level unloaded, session closed");
 		coop_leave();
 		return;
 	}
-    if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_LIVE && g_peer.phase != PH_CLOSING && !g_menu_client && !coop_local_alive())
+    if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_LIVE && g_peer.phase != PH_CLOSING && !g_menu_client && !g_return_loading && !coop_local_alive())
     {
         Msg("! coop actor died during handshake");
         on_peer_lost();
@@ -2218,7 +3380,13 @@ void coop_tick()
     }
     coop_world_capture_ready();
     coop_world_sample_poses();
-    if (g_session_host && !coop_world_window_ok()) { Msg("! coop bootstrap journal tail lost; reconnect required");on_peer_lost();return; }
+    if (g_session_host && !coop_world_window_ok()) {
+        if (!g_peer_away) { Msg("! coop bootstrap journal tail lost; reconnect required"); on_peer_lost(); return; }
+        coop_world_window_release();
+        g_window_active = false;
+        Msg("* coop window parked reason=tail");
+        if (!coop_world_window_ok()) { on_peer_lost(); return; }
+    }
     pump_refused();
     if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_LIVE && g_peer.phase != PH_CLOSING && g_peer.phase != PH_WAIT_WORLD &&
 		(u32)(GetTickCount() - g_peer.started) >= COOP_HANDSHAKE_MS)
@@ -2272,7 +3440,16 @@ void coop_tick()
         if (!g_session_host && g_world_phase == W_APPLY_CHARACTER && coop_character_can_apply()) {
             if (!g_character_applying) {
                 g_character_context = true;
-                if (!coop_character_apply(g_character)) { Msg("! coop character apply failed"); on_peer_lost(); return; }
+                coop_character_wire::Profile placed = g_character;
+                if (g_return_loading && g_arrival_valid && !xr_strcmp(g_arrival_level, g_level))
+                {
+                    placed.x = g_character.x = g_arrival_x;
+                    placed.y = g_character.y = g_arrival_y;
+                    placed.z = g_character.z = g_arrival_z;
+                    placed.yaw = g_character.yaw = g_arrival_yaw;
+                    g_arrival_valid = false;
+                }
+                if (!coop_character_apply(placed)) { Msg("! coop character apply failed"); on_peer_lost(); return; }
                 g_character_applying = true;
                 g_character_apply_started = coop_character_time();
                 Msg("* coop character apply started after loading screen");
@@ -2284,6 +3461,11 @@ void coop_tick()
                 }
                 if (ready == 1) {
                     if (!bind_ids()) { on_peer_lost(); return; }
+                    if (g_return_loading)
+                    {
+                        g_return_loading = false;
+                        Msg("* coop mirror loaded level=%s", g_level);
+                    }
                     const u16 n = u16(xr_strlen(g_level)); u8 join[2+COOP_MAX_NAME+COOP_ID_BYTES];
                     wr_u16(join,n); CopyMemory(join+2,g_level,n);
                     if (g_id_server->CoopIDs().Snapshot(join+2+n,COOP_ID_BYTES) != g_id_epoch ||
@@ -2319,7 +3501,7 @@ void coop_tick()
                 if (g_world_offset == file.size()) { ++g_world_file; g_world_offset = 0; }
             }
         }
-        if (g_menu_client && g_world_phase == W_LOADING) {
+        if ((g_menu_client || g_return_loading) && g_world_phase == W_LOADING) {
             if (g_world_start_pending) {
                 if (!flush_peer()) { on_peer_lost(); return; }
                 if (!g_peer.out_len) {
@@ -2352,15 +3534,17 @@ void coop_tick()
     }
     if (!coop_harvest::tick()) { Msg("! coop harvest delivery failed"); on_peer_lost(); return; }
     if (!tick_pickup()) { Msg("! coop pickup delivery failed"); on_peer_lost(); return; }
-    if (g_peer.phase == PH_LIVE && g_window_active && g_session_host && g_world_phase==W_LOADED &&
+    if (g_peer.phase == PH_LIVE && g_window_active && g_session_host && !g_travel_hold && !g_peer_away && g_world_phase==W_LOADED &&
         u32(GetTickCount()-g_window_last)>=100 && coop_world_window_changed()) {
         if(!start_window()){on_peer_lost();return;}
     }
-    if(g_window_active && (g_world_phase==W_TAIL_SENDING || g_world_phase==W_TAIL_WAIT_APPLIED || g_world_phase==W_TAIL_RECEIVING) &&
+    if(g_window_active && !g_travel_hold && !g_peer_away && (g_world_phase==W_TAIL_SENDING || g_world_phase==W_TAIL_WAIT_APPLIED || g_world_phase==W_TAIL_RECEIVING) &&
         u32(GetTickCount()-g_window_started)>=30000) { Msg("! coop window timeout");on_peer_lost();return; }
-    if(g_window_active && g_session_host && g_world_phase==W_TAIL_SENDING && !send_window()){on_peer_lost();return;}
+    if(g_window_active && g_session_host && !g_travel_hold && !g_peer_away && g_world_phase==W_TAIL_SENDING && !send_window()){on_peer_lost();return;}
     if (g_peer.phase == PH_LIVE)
     {
+        if (g_travel_hold && g_session_host && g_travel_sent < g_travel_bytes.size() && !pump_travel_chunks())
+        { on_peer_lost(); return; }
         coop_update_replica();
         if (!g_local_dead && !coop_local_alive())
         {
@@ -2371,7 +3555,7 @@ void coop_tick()
         }
         const u32 now = coop_presentation_time_ms();
         const u32 view_elapsed=now-g_last_stalker_view;
-        if(g_session_host && g_window_active && !g_peer.out_len && view_elapsed>=coop_stalker_view::slice_ms) {
+        if(g_session_host && !g_peer_away && g_window_active && !g_peer.out_len && view_elapsed>=coop_stalker_view::slice_ms) {
             g_last_stalker_view=now-view_elapsed%coop_stalker_view::slice_ms;
             coop_stalker_view::Frame frame;frame.scope=g_world_scope;frame.snapshot=pickup_snapshot();
             coop_stalker_view::capture(frame);
@@ -2380,6 +3564,11 @@ void coop_tick()
                 if(!coop_stalker_view::encode(frame,bytes) || !queue_frame(MSG_STALKER_VIEW,bytes.data(),u16(bytes.size())) ||
                     !flush_peer()){on_peer_lost();return;}
             }
+        }
+        // Gear changes share the pose cadence and go out before the next pose.
+        if (!g_local_dead && !g_peer.out_len && u32(now - g_last_pose) >= 100)
+        {
+            if (!send_live_look() || !flush_peer()) { on_peer_lost(); return; }
         }
         // Under backpressure skip stale poses; never grow a pose queue.
         if (!g_local_dead && !g_peer.out_len && u32(now - g_last_pose) >= 100)

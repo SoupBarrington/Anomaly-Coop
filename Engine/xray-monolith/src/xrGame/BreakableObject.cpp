@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "BreakableObject.h"
+#include "coop_world.h"
 #include "xrserver_objects_alife.h"
 #include "../xrphysics/IPHStaticGeomShell.h"
 #include "../xrphysics/PhysicsShell.h"
@@ -235,6 +236,7 @@ void CBreakableObject::Break()
 	}
 	m_break_time = Device.dwTimeGlobal;
 	SheduleRegister();
+	coop_world_break_committed(this);
 }
 
 void CBreakableObject::SendDestroy()
@@ -295,6 +297,9 @@ void CBreakableObject::CheckHitBreak(float power, ALife::EHitType hit_type)
 		float res_power = power * m_immunity_factor;
 		if (power > m_health_threshhold) fHealth -= res_power;
 	}
+	if (coop_world_is_mirror_object(ID()))
+		Msg("* coop break local id=%u health=%.3f power=%.3f type=%u",
+		    unsigned(ID()), fHealth, power, unsigned(hit_type));
 	if (fHealth <= 0.f)
 	{
 		Break();

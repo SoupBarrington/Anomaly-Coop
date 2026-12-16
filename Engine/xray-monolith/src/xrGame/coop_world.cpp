@@ -3,6 +3,12 @@
 #include "pch_script.h"
 #include "../../xrServerEntities/script_engine.h"
 #include "coop_world.h"
+#include "coop_session.h"
+#include "relation_registry.h"
+#include "alife_registry_container.h"
+#include "actor.h"
+#include "BreakableObject.h"
+#include "Hit.h"
 #include "coop_pickup_game.h"
 #include "script_game_object.h"
 #include "coop_shot_game.h"
@@ -1183,6 +1189,18 @@ bool restore_corpse_bones(CPhysicsShellHolder& body,const coop_world::SelectedSp
     return true;
 }
 }
+static bool repair_spawn_node(CSE_ALifeDynamicObject* object)
+{
+    if (!object || !g_pGameLevel || !ai().get_game_graph() || ai().level_graph().valid_vertex_id(object->m_tNodeID)) return false;
+    if (!ai().game_graph().valid_vertex_id(object->m_tGraphID)) return false;
+    if (ai().game_graph().vertex(object->m_tGraphID)->level_id() != ai().level_graph().level_id()) return false;
+    if (!ai().level_graph().valid_vertex_position(object->o_Position)) return false;
+    const u32 node = ai().level_graph().vertex(u32(-1), object->o_Position);
+    if (!ai().level_graph().valid_vertex_id(node)) return false;
+    object->m_tNodeID = node;
+    Msg("* coop spawn node repaired section=%s id=%u node=%u", *object->s_name, unsigned(object->ID), node);
+    return true;
+}
 bool coop_world_capture_native_ready(CSE_ALifeDynamicObject* server,const coop_world::SelectedState& state,
     std::vector<uint8_t>& classified_payload)
 {
@@ -1219,6 +1237,7 @@ bool coop_world_capture_native_ready(CSE_ALifeDynamicObject* server,const coop_w
     bundle.descriptor.concrete_section=*server->s_name;
     if(!coop_world::selected_spawn_valid(bundle.descriptor))return false;
     const auto flags=server->s_flags;
+    repair_spawn_node(server);
     NET_Packet packet;server->Spawn_Write(packet,FALSE);
     if(server->s_flags.is(M_SPAWN_UPDATE))server->UPDATE_Write(packet);
     server->s_flags=flags;
@@ -2257,8 +2276,6 @@ bool coop_world_export_window(const coop_world_wire::SnapshotCheckpoint& cp,std:
     if(journal_failed || !(window_cursor.checkpoint()==cp) || !window_cursor.capture(authority_journal,window) ||
         !coop_world_wire::encode_journal_window(window,bytes))return false;
     after=window.after;head=window.head;
-    Msg("* coop window captured snapshot=%llu base=%llu after=%llu head=%llu records=%u",
-        (unsigned long long)cp.snapshot_id,(unsigned long long)cp.base_sequence,(unsigned long long)after,(unsigned long long)head,unsigned(window.records.size()));
     return true;
 }
 bool coop_world_bootstrap_tail_begin(const coop_world::Scope& scope)
@@ -2424,6 +2441,7 @@ bool coop_world_bind_mirror_root(const CALifeObjectRegistry& registry,CSE_ALifeD
     if(!(box || (smart_cast<CSE_ALifeItem*>(object) && (gear || coop_world::shared_consumable(*object->s_name))) ||
           (smart_cast<CSE_ALifeMonsterBase*>(object) && coop_world::selected_kind(*object->s_name)==1)) || object->m_story_id!=u32(-1) || object->m_spawn_story_id!=u32(-1))return reject("section_or_story");
     if(object->s_flags.is(M_SPAWN_OBJECT_ASPLAYER) || !g_pGameLevel || Level().Objects.net_Find(object->ID))return reject("runtime_occupied");
+    if(!ai().level_graph().valid_vertex_id(object->m_tNodeID))repair_spawn_node(object);
     if(!ai().game_graph().valid_vertex_id(object->m_tGraphID) || !ai().level_graph().valid_vertex_id(object->m_tNodeID))return reject("navigation");
     const auto* actor=ai().alife().graph().actor();
     if(!actor || !ai().game_graph().valid_vertex_id(actor->m_tGraphID) ||
@@ -4453,7 +4471,13 @@ void coop_world_registry_unloaded(const CALifeObjectRegistry& registry)
             counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],counts[7],counts[8]);
     }
     if (mirror_audit.detach(&registry)) Msg("* coop mirror audit detached on world unload");
-    if (loaded_registry==&registry) { mirror_stalker_exit={};mirror_retirement={};personal_roots.clear();mirror_root_removals.clear();mirror_removal_scope={}; }
+    if (loaded_registry==&registry) {
+        mirror_stalker_exit={};mirror_retirement={};personal_roots.clear();mirror_root_removals.clear();mirror_removal_scope={};
+        local_mutant_ragdoll.clear();mutant_corpse_watch.clear();stalker_corpse_seen.clear();stalker_corpse_settled.clear();
+        loaded_bindings.clear();
+        loaded_registry = nullptr;
+        started = false;
+    }
     offline_gate.unload(&registry);
 }
 void coop_world_registry_created(const CALifeObjectRegistry& registry)
@@ -4595,7 +4619,8 @@ bool coop_world_protected_target(const CSE_Abstract* object)
 }
 bool coop_world_is_mirror_object(u16 id)
 {
-    return loaded_registry && coop_world_protected_target(loaded_registry->object(id,true));
+    if (!loaded_registry || !ai().get_alife() || loaded_registry != &ai().alife().objects()) return false;
+    return coop_world_protected_target(loaded_registry->object(id,true));
 }
 bool coop_world_block_state(const CSE_Abstract* object)
 {
@@ -4618,6 +4643,128 @@ bool coop_world_block_hit(const CSE_Abstract* object)
     const bool blocked=coop_world_protected_target(object);
     if (blocked) mirror_audit.record_current(coop_world::MirrorWork::ProtectedHitBlocked);
     return blocked;
+}
+bool coop_object_is_destroyable_prop(u16 id);
+void coop_break_destroyable_prop(u16 id);
+bool coop_world_destructible_target(const CSE_Abstract* object)
+{
+    if (!object) return false;
+    if (smart_cast<const CSE_ALifeObjectBreakable*>(object)) return true;
+    return coop_object_is_destroyable_prop(object->ID);
+}
+void coop_world_forward_break_hit(CSE_Abstract* object, float power, u8 hit_type)
+{
+    if (!object || !loaded_bindings.active()) return;
+    const u32 life = loaded_bindings.host_life(object->ID);
+    if (!life)
+    {
+        Msg("* coop break request missed id=%u", unsigned(object->ID));
+        return;
+    }
+    Msg("* coop break request life=%u power=%.3f type=%u", life, power, unsigned(hit_type));
+    coop_break_send(1, life, power, hit_type);
+}
+static bool g_break_from_network = false;
+void coop_world_break_committed(CGameObject* object)
+{
+    if (!object || !ai().get_alife()) return;
+    if (g_break_from_network && !coop_break_authority()) return;
+    if (coop_break_authority())
+    {
+        u32 life = 0;
+        if (!ai().alife().objects().coop_life_id(object->ID(), life) || !life)
+        {
+            Msg("* coop break skipped life id=%u", unsigned(object->ID()));
+            return;
+        }
+        Msg("* coop break sent life=%u id=%u", life, unsigned(object->ID()));
+        coop_break_send(2, life, 0.f, 0);
+        return;
+    }
+    if (!loaded_bindings.active()) return;
+    const u32 life = loaded_bindings.host_life(object->ID());
+    if (!life)
+    {
+        Msg("* coop break report missed id=%u", unsigned(object->ID()));
+        return;
+    }
+    Msg("* coop break report life=%u id=%u", life, unsigned(object->ID()));
+    coop_break_send(2, life, 0.f, 0);
+}
+bool coop_world_apply_break(u32 life, float power, u8 hit_type, bool broken)
+{
+    if (!life || !g_pGameLevel || !ai().get_alife()) return false;
+    u16 id = 65535;
+    const auto& registry = ai().alife().objects();
+    CSE_ALifeDynamicObject* server = nullptr;
+    if (loaded_registry && offline_gate.active())
+    {
+        if (!coop_world_resolve(loaded_bindings.scope(), life, id))
+        {
+            Msg("* coop break missed life=%u", life);
+            return false;
+        }
+        server = loaded_registry->object(id, true);
+    }
+    else if (!registry.coop_find_local(life, id))
+    {
+        Msg("* coop break missed life=%u", life);
+        return false;
+    }
+    else server = registry.object(id, true);
+    if (!server)
+    {
+        Msg("* coop break missed life=%u", life);
+        return false;
+    }
+    if (broken)
+    {
+        if (coop_object_is_destroyable_prop(id))
+        {
+            g_break_from_network = true;
+            coop_break_destroyable_prop(id);
+            g_break_from_network = false;
+            Msg("* coop break applied life=%u id=%u", life, unsigned(id));
+            return true;
+        }
+    }
+    auto* box = smart_cast<CSE_ALifeObjectBreakable*>(server);
+    auto* object = smart_cast<CBreakableObject*>(Level().Objects.net_Find(id));
+    if (!box)
+    {
+        Msg("* coop break missed life=%u", life);
+        return false;
+    }
+    if (broken)
+    {
+        box->m_health = 0.f;
+        if (object && !object->PPhysicsShell())
+        {
+            g_break_from_network = true;
+            SHit strike;
+            strike.power = 1.f;
+            strike.hit_type = ALife::eHitTypeStrike;
+            strike.dir.set(0.f, 1.f, 0.f);
+            strike.impulse = 0.f;
+            object->Hit(&strike);
+            g_break_from_network = false;
+        }
+        Msg("* coop break applied life=%u id=%u", life, unsigned(id));
+        return true;
+    }
+    if (!object || hit_type >= ALife::eHitTypeMax || !std::isfinite(power) || power < 0.f || power > 10000.f)
+    {
+        Msg("* coop break missed life=%u", life);
+        return false;
+    }
+    SHit hit;
+    hit.power = power;
+    hit.hit_type = ALife::EHitType(hit_type);
+    hit.dir.set(0.f, 1.f, 0.f);
+    hit.impulse = 0.f;
+    object->Hit(&hit);
+    Msg("* coop break hit life=%u id=%u power=%.3f type=%u", life, unsigned(id), power, unsigned(hit_type));
+    return true;
 }
 bool coop_world_block_ammo_transfer(const CSE_Abstract* receiver,const CSE_Abstract* source)
 {
@@ -4643,12 +4790,16 @@ bool coop_world_block_attached_spawn(const CALifeObjectRegistry& registry,u16 pa
     }
     return false;
 }
+bool coop_break_piece_spawn(const CSE_Abstract* object);
 bool coop_world_block_server_spawn(const CSE_Abstract* object,u16 effective_parent)
 {
     if (!object || !offline_gate.active()) return false;
     // Only fresh decoded objects reach this helper. Existing snapshot/personal
     // ALife objects materialize through tpExistedEntity, never this permission.
     if (effective_parent==65535) {
+        // Wooden splinters are local FX of a box this machine is already breaking.
+        // They are not A-Life and are not sent to the other player.
+        if (coop_break_piece_spawn(object)) return false;
         mirror_audit.record_current(coop_world::MirrorWork::ServerRootBlocked);
         return true;
     }
@@ -4717,8 +4868,10 @@ CSE_Abstract* coop_world_create_personal_container(u16 source_id,LPCSTR section,
     }
     return created;
 }
+bool coop_level_frozen_object(CSE_ALifeDynamicObject* object);
 bool coop_world_handle_switch(const CALifeObjectRegistry& registry,CSE_ALifeDynamicObject* object)
 {
+    if (object && coop_level_frozen_object(object)) return true;
     if (offline_gate.allowed(&registry)) return false;
     if (!object) return true;
     // This hook runs on the client's main-thread scheduler. The active registry
@@ -5436,6 +5589,38 @@ bool coop_character_apply(const coop_character_wire::Profile& p)
     return ai().script_engine().functor("ui_coop_character_create.apply", fn) &&
         fn(p.choice.name, p.choice.faction, p.choice.spawn, p.choice.icon, p.choice.gear,
            Fvector().set(p.x,p.y,p.z), p.yaw, p.returning, p.money);
+}
+bool coop_character_apply_on_map(const coop_character_wire::Profile& p)
+{
+    luabind::functor<bool> fn;
+    return ai().script_engine().functor("ui_coop_character_create.apply_on_map", fn) &&
+        fn(p.choice.name, p.choice.faction, p.choice.icon, p.choice.gear, p.money);
+}
+int coop_character_map_ready()
+{
+    luabind::functor<bool> fn;
+    if (!ai().script_engine().functor("ui_coop_character_create.map_ready", fn)) return -1;
+    return fn() ? 1 : 0;
+}
+void coop_character_strip_inherited_relations()
+{
+    if (!ai().get_alife() || !Actor()) return;
+    const u16 actor_id = Actor()->ID();
+    auto& registry = ai().alife().registry((CRelationRegistry*)nullptr);
+    xr_vector<u16> ids;
+    ids.reserve(registry.objects().size());
+    for (auto it = registry.objects().begin(); it != registry.objects().end(); ++it)
+        ids.push_back(it->first);
+    u32 refs = 0;
+    for (u16 id : ids)
+    {
+        if (id == actor_id) continue;
+        RELATION_DATA* data = registry.object(id, true);
+        if (!data) continue;
+        refs += u32(data->personal.erase(actor_id));
+    }
+    RELATION_REGISTRY().ClearRelations(actor_id);
+    Msg("* coop travel relations cleared actor=%u personal_refs=%u", unsigned(actor_id), refs);
 }
 int coop_character_applied()
 {

@@ -13,6 +13,9 @@
 #include "ai_debug.h"
 #include "profiler.h"
 
+class CSE_ALifeSchedulable;
+bool coop_schedulable_blocked(CSE_ALifeSchedulable* schedulable);
+
 class CALifeScheduleRegistry : public CSafeMapIterator<
 		ALife::_OBJECT_ID, CSE_ALifeSchedulable, std::less<ALife::_OBJECT_ID>, false>
 {
@@ -30,6 +33,12 @@ private:
 
 		IC bool operator()(_iterator& i, u64 cycle_count, bool) const
 		{
+			if (coop_schedulable_blocked((*i).second))
+			{
+				(*i).second->m_schedule_counter = cycle_count;
+				return (true);
+			}
+
 			if ((*i).second->m_schedule_counter == cycle_count)
 				return (false);
 
@@ -44,6 +53,8 @@ private:
 
 		IC void operator()(_iterator& i, u64 cycle_count) const
 		{
+			if (coop_schedulable_blocked((*i).second))
+				return;
 			START_PROFILE("ALife/scheduled/update")
 				(*i).second->update();
 			STOP_PROFILE

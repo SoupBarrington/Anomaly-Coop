@@ -91,6 +91,7 @@ private:
 	CPhysicsShellHolder* m_active_item_obj;
 	SHit m_sv_hit;
 	u32 m_hit_valide_time;
+	bool m_mirror_body_root;
 	u32 m_physics_shell_animated_time_destroy;
 public:
 	EType Type()

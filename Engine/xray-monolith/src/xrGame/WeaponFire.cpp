@@ -5,6 +5,7 @@
 #include "stdafx.h"
 #include "Weapon.h"
 #include "coop_shot_game.h"
+#include "coop_muzzle.h"
 #include "Inventory.h"
 #include "ParticlesObject.h"
 #include "entity.h"
@@ -125,6 +126,15 @@ void CWeapon::FireTrace(const Fvector& P, const Fvector& D)
     if (owner && owner==H_Parent() && owner->g_Alive() && owner->inventory().ActiveItem()==this &&
         l_cartridge.m_LocalAmmoType<m_ammoTypes.size() && m_ammoTypes[l_cartridge.m_LocalAmmoType]==l_cartridge.m_ammoSect)
         coop_shot::submit(ID(),*cNameSect(),l_cartridge.m_LocalAmmoType,{P.x,P.y,P.z},{D.x,D.y,D.z});
+    if (owner && owner==H_Parent() && owner->g_Alive() && owner->inventory().ActiveItem()==this)
+    {
+        Fvector direction = D;
+        if (direction.square_magnitude() > EPS_S)
+        {
+            direction.normalize();
+            coop_muzzle_note(0, direction.x, direction.y, direction.z);
+        }
+    }
 
 	bool SendHit = SendHitAllowed(H_Parent());
 	//выстерлить пулю (с учетом возможной стрельбы дробью)

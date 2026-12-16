@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "coop_world.h"
+#include "coop_session.h"
 #include "coop_pickup_game.h"
 #include "xrServer.h"
 #include "game_sv_single.h"
@@ -11,6 +12,7 @@
 #include "alife_object_registry.h"
 #include "xrServer_Objects_ALife_Items.h"
 #include "xrServer_Objects_ALife_Monsters.h"
+#include "Hit.h"
 
 void xrServer::Process_event(NET_Packet& P, ClientID sender)
 {
@@ -32,7 +34,11 @@ void xrServer::Process_event(NET_Packet& P, ClientID sender)
 
 	CSE_Abstract* receiver = game->get_entity_from_eid(destination);
     if ((type==GE_DIE || type==GE_ASSIGN_KILLER || type==GE_CHANGE_POS || type==GE_CHANGE_VISUAL || type==GE_INSTALL_UPGRADE) && coop_world_block_state(receiver)) return;
-    if ((type==GE_HIT || type==GE_HIT_STATISTIC) && coop_world_block_hit(receiver)) return;
+    // The mirror keeps the wooden box: its own hit lands here and Break reports the fact.
+    if ((type==GE_HIT || type==GE_HIT_STATISTIC) &&
+        !coop_world_destructible_target(receiver) &&
+        coop_world_block_hit(receiver))
+        return;
     if (type==GE_HIT || type==GE_HIT_STATISTIC) coop_world_audit_mutation(coop_world::Mutation::Hit,receiver);
     if (type==GE_DESTROY && coop_world_block_delete(receiver)) return;
     if (type==GE_DESTROY && coop_return_pending(destination)) return;
@@ -254,6 +260,7 @@ void xrServer::Process_event(NET_Packet& P, ClientID sender)
 #endif // #ifndef MASTER_GOLD
 
 			game->on_death(e_dest, e_src);
+			coop_map_death_send(id_dest);
 
 			xrClientData* c_src = e_src->owner; // клиент, чей юнит убил
 

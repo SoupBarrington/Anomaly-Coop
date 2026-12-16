@@ -6,6 +6,9 @@
 #include "hit_immunity.h"
 #include "damage_manager.h"
 #include "DestroyablePhysicsObject.h"
+#include "coop_world.h"
+#include "Actor.h"
+#include "Level.h"
 #include "../Include/xrRender/KinematicsAnimated.h"
 #include "../Include/xrRender/Kinematics.h"
 #include "xrServer_Objects_ALife.h"
@@ -18,6 +21,59 @@
 //#include "PHWorld.h"
 //extern CPHWorld			*ph_world;
 #endif
+bool coop_object_is_destroyable_prop(u16 id)
+{
+	return g_pGameLevel && smart_cast<CDestroyablePhysicsObject*>(Level().Objects.net_Find(id)) != nullptr;
+}
+
+void coop_break_destroyable_prop(u16 id)
+{
+	auto* prop = g_pGameLevel ? smart_cast<CDestroyablePhysicsObject*>(Level().Objects.net_Find(id)) : nullptr;
+	if (prop) prop->BreakRemote();
+}
+
+CGameObject* coop_pick_break_prop(const Fvector& origin, const Fvector& dir, float range,
+    u32& props, float& nearest, u16& nearest_id, float& along_out)
+{
+	props = 0;
+	nearest = 1000.f;
+	nearest_id = 0;
+	along_out = range;
+	if (!g_pGameLevel) return nullptr;
+	CDestroyablePhysicsObject* best = nullptr;
+	float best_dist = range;
+	const u32 count = Level().Objects.o_count();
+	for (u32 i = 0; i < count; ++i)
+	{
+		auto* prop = smart_cast<CDestroyablePhysicsObject*>(Level().Objects.o_get_by_iterator(i));
+		if (!prop || !prop->Visual() || !prop->ph_destroyable() || !prop->ph_destroyable()->CanDestroy()) continue;
+		++props;
+		Fvector center;
+		prop->Center(center);
+		Fvector from_origin;
+		from_origin.sub(center, origin);
+		const float along = dir.dotproduct(from_origin);
+		Fvector closest;
+		closest.mad(origin, dir, clampr(along, 0.f, range));
+		const float side = center.distance_to(closest);
+		if (side < nearest)
+		{
+			nearest = side;
+			nearest_id = prop->ID();
+		}
+		if (!coop_world_is_mirror_object(prop->ID())) continue;
+		float reach = prop->Radius();
+		if (!(reach > 0.55f)) reach = 0.55f;
+		reach += 0.35f;
+		if (side > reach || along < -reach || along > range) continue;
+		if (along >= best_dist) continue;
+		best = prop;
+		best_dist = along > 0.f ? along : 0.f;
+	}
+	along_out = best_dist;
+	return best;
+}
+
 CDestroyablePhysicsObject::CDestroyablePhysicsObject()
 {
 	m_fHealth = 1.f;
@@ -94,12 +150,29 @@ void CDestroyablePhysicsObject::Hit(SHit* pHDS)
 	//	inherited::Hit(P,dir,who,element,p_in_object_space,impulse,hit_type);
 	inherited::Hit(&HDS);
 	m_fHealth -= HDS.power;
+	if (coop_world_is_mirror_object(ID()))
+		Msg("* coop break prop id=%u health=%.3f power=%.3f", unsigned(ID()), m_fHealth, HDS.power);
 	if (m_fHealth <= 0.f)
 	{
 		//		CPHDestroyable::SetFatalHit(SHit(P,dir,who,element,p_in_object_space,impulse,hit_type));
 		CPHDestroyable::SetFatalHit(HDS);
-		if (CPHDestroyable::CanDestroy())Destroy();
+		if (CPHDestroyable::CanDestroy()) Destroy();
+		else if (!CPHDestroyable::Destroyed() && m_fHealth + HDS.power > 0.f)
+			Msg("* coop break prop intact id=%u health=%.3f", unsigned(ID()), m_fHealth);
 	}
+}
+
+void CDestroyablePhysicsObject::BreakRemote()
+{
+	if (!CPHDestroyable::CanDestroy()) return;
+	m_fHealth = 0.f;
+	Fvector dir;
+	dir.set(0.f, 1.f, 0.f);
+	Fvector at;
+	at.set(0.f, 0.f, 0.f);
+	SHit strike(1.f, dir, Actor(), 0, at, 0.f, ALife::eHitTypeStrike, 0.f, false);
+	CPHDestroyable::SetFatalHit(strike);
+	Destroy();
 }
 
 void CDestroyablePhysicsObject::Destroy()
@@ -141,6 +214,7 @@ void CDestroyablePhysicsObject::Destroy()
 		StartParticles(m_destroy_particles, m, ID());
 	}
 	SheduleRegister();
+	coop_world_break_committed(this);
 }
 
 void CDestroyablePhysicsObject::InitServerObject(CSE_Abstract* D)

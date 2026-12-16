@@ -336,6 +336,9 @@ void CBaseMonster::UpdateCL()
 {
     if (coop_world_block_monster_ai(this,coop_world::MirrorWork::MonsterFrameBlocked)) {
         CObject::UpdateCL();
+        // The mirror does not run AI. A corpse still has to copy the ragdoll onto the mesh.
+        if (!g_Alive() && m_pPhysics_support && PPhysicsShell())
+            m_pPhysics_support->in_UpdateCL();
         return;
     }
     coop_world_monster_ran(this,coop_world::MirrorWork::MonsterFrameRan);
@@ -447,6 +450,7 @@ struct CoopMirrorDeathAccess {
         monster_squad().remove_member((u8)dog.g_Team(),(u8)dog.g_Squad(),(u8)dog.g_Group(),&dog);
         if(dog.m_grouping_behaviour)dog.m_grouping_behaviour->set_squad(NULL);
         dog.spatial.type &= ~STYPE_REACTTOSOUND;
+        if (strstr(*dog.cNameSect(), "tushkano")) support->m_mirror_body_root = true;
         support->ActivateShell(NULL);
         auto* shell=dog.PPhysicsShell();
         return dog.AlreadyDie() && dog.GetfHealth()==health && !support->movement()->CharacterExist() &&

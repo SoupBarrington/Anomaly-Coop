@@ -14,6 +14,19 @@ void coop_shutdown();
 // Read-only gate for native level-changer contacts and invitations.
 bool coop_level_change_locked();
 bool coop_reject_level_change();
+// Names the authority of an empty destination. The named peer then loads that
+// map from the host registry; the session stays up and the other player stays.
+// x,y,z,yaw are the destination of the level changer the actor is touching.
+void coop_travel_touch(const char* level_name, u16 graph_id, float x, float y, float z, float yaw);
+// True while a named authority is unloading its old map. net_Stop must not close the socket.
+bool coop_session_holds_level();
+// The other player is on this map and inside radius of the point. Solo and an empty session return false.
+bool coop_remote_player_near(float x, float y, float z, float radius);
+// kind 1: mirror asks the map authority to hit a breakable. kind 2: that authority says it broke.
+void coop_break_send(u8 kind, u32 life, float power, u8 hit_type);
+bool coop_break_authority();
+// The map authority tells the session host that an existing creature on its map died.
+void coop_map_death_send(u16 id);
 bool coop_reject_load();
 // Only the active co-op session suppresses the local single-player death tutorial.
 bool coop_suppress_game_over();

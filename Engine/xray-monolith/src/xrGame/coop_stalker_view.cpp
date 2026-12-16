@@ -222,10 +222,20 @@ bool play(CCustomMonster& npc,const Row& row)
         const auto& c=row.parts[p];if(!c.signature)continue;
         const MotionID id(c.slot,c.index);
         auto* blend=dominant(*animated,p);
-        if(!blend || blend->motionID!=id)
+        const bool same=blend && blend->motionID==id && blend->timeTotal>0;
+        if(!same)
             blend=animated->LL_PlayCycle(p,id,FALSE,nullptr,nullptr,0);
-        if(!blend)return false;
-        blend->timeCurrent=(float(c.phase)/65535.f)*blend->timeTotal;
+        if(!blend || !(blend->timeTotal>0))return false;
+        const float target=float(c.phase)/65535.f;
+        float current=blend->timeCurrent/blend->timeTotal;
+        if(!std::isfinite(current))current=target;
+        float delta=target-current;
+        if(delta>0.5f)delta-=1.f;
+        if(delta<-0.5f)delta+=1.f;
+        // The rendered clip already advances. Rewriting its phase on every
+        // sample restarts the visible step of whoever is walking.
+        if(!same || c.speed==0.f || std::fabs(delta)>0.25f)
+            blend->timeCurrent=target*blend->timeTotal;
         blend->speed=c.speed;
         played=true;
     }

@@ -200,6 +200,7 @@ protected:
 
 	//попадание по статическому объекту
 	void StaticObjectHit(_event& E);
+	void coop_aim_breakable(_event& E);
 
 	//попадание по любому объекту, на выходе - импульс и сила переданные пулей объекту
 	bool ObjectHit(SBullet_Hit* hit_res, SBullet* bullet, const Fvector& end_point,
@@ -250,6 +251,7 @@ public:
 	               float const air_resistance_factor,
 	               bool SendHit, bool AimBullet = false, int iShotNum = 0);
 
+	void SetTracerStart(u32 id, const Fvector& position);
 	void CommitEvents(); // @ the start of frame
 	void CommitRenderSet(); // @ the end of frame
 	void Render();

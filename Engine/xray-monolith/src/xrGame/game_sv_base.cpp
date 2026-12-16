@@ -3,6 +3,7 @@
 #include "LevelGameDef.h"
 #include "script_process.h"
 #include "xrServer_Objects_ALife_Monsters.h"
+#include "xrServer_Objects_ALife.h"
 #include "script_engine.h"
 #include "script_engine_space.h"
 #include "level.h"
@@ -779,7 +780,8 @@ void game_sv_GameState::OnEvent(NET_Packet& tNetPacket, u16 type, u32 time, Clie
 	case GAME_EVENT_ON_HIT:
 		{
 			u16 id_dest = tNetPacket.r_u16();
-            if (coop_world_block_hit(get_entity_from_eid(id_dest))) break;
+            CSE_Abstract* hit_target = get_entity_from_eid(id_dest);
+            if (!coop_world_destructible_target(hit_target) && coop_world_block_hit(hit_target)) break;
 			u16 id_src = tNetPacket.r_u16();
 			CSE_Abstract* e_src = get_entity_from_eid(id_src);
 

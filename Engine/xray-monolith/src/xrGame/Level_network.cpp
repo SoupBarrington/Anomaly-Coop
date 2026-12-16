@@ -121,7 +121,8 @@ extern CUISequencer* g_tutorial2;
 
 void CLevel::net_Stop()
 {
-	coop_shutdown(); // release id reservations before destroying this server.
+	if (!coop_session_holds_level())
+		coop_shutdown(); // release id reservations before destroying this server.
 	Msg("- Disconnect");
 
 	if (CurrentGameUI())

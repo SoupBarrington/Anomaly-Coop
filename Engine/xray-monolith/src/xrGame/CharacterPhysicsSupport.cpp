@@ -104,7 +104,8 @@ CCharacterPhysicsSupport::CCharacterPhysicsSupport(EType atype, CEntityAlive* ae
 	  m_weapon_attach_bone(0),
 	  m_active_item_obj(0),
 	  m_hit_valide_time(u32(-1)),
-	  m_collision_activating_delay(NULL)
+	  m_collision_activating_delay(NULL),
+	  m_mirror_body_root(false)
 {
 	m_flags.assign(0);
 	m_flags.set(fl_death_anim_on,FALSE);
@@ -1112,10 +1113,31 @@ void CCharacterPhysicsSupport::CreateShell(CObject* who, Fvector& dp, Fvector& v
 	//
 	u16 anim_root = K->LL_GetBoneRoot();
 	u16 physics_root = anim_root;
-
-	if (m_eType != etBitting)
+	const bool mirror_body = m_mirror_body_root;
+	m_mirror_body_root = false;
+	// Stalkers and the actor always build the shell on bip01_pelvis.
+	// Searching only for a witnessed tushkan left this id empty and CreateShell crashed.
+	u16 pelvis = K->LL_BoneID("bip01_pelvis");
+	if (mirror_body && pelvis == u16(-1))
 	{
-		physics_root = K->LL_BoneID("bip01_pelvis");
+		for (u16 bone = 0; bone < K->LL_BoneCount(); ++bone)
+		{
+			const char* name = K->LL_BoneName_dbg(bone);
+			if (name && strstr(name, "pelvis")) { pelvis = bone; break; }
+		}
+	}
+	// A witnessed tushkan keeps the animation root, and that root is the head.
+	// Build the shell on the pelvis the same way a non-biting body does, so it can fall.
+	const bool tushkan_pelvis = mirror_body && pelvis != u16(-1);
+	const bool use_pelvis = pelvis != u16(-1) && (m_eType != etBitting || tushkan_pelvis);
+	if (mirror_body)
+		Msg("* coop tushkan corpse root=%s anim=%s",
+			tushkan_pelvis ? K->LL_BoneName_dbg(pelvis) : "unchanged",
+			K->LL_BoneName_dbg(anim_root));
+
+	if (use_pelvis)
+	{
+		physics_root = pelvis;
 		K->LL_SetBoneRoot(physics_root);
 	}
 	//
@@ -1132,7 +1154,7 @@ void CCharacterPhysicsSupport::CreateShell(CObject* who, Fvector& dp, Fvector& v
 
 
 	//////////////////////this needs to evaluate object box//////////////////////////////////////////////////////
-	if (m_eType != etBitting)
+	if (use_pelvis)
 		K->LL_SetBoneRoot(anim_root);
 
 	for (u16 I = K->LL_BoneCount() - 1; I != u16(-1); --I)
@@ -1143,7 +1165,7 @@ void CCharacterPhysicsSupport::CreateShell(CObject* who, Fvector& dp, Fvector& v
 	//
 	K->CalculateBones_Invalidate();
 	K->CalculateBones(TRUE);
-	if (m_eType != etBitting)
+	if (use_pelvis)
 		K->LL_SetBoneRoot(physics_root);
 	////////////////////////////////////////////////////////////////////////////
 
@@ -1174,7 +1196,7 @@ void CCharacterPhysicsSupport::CreateShell(CObject* who, Fvector& dp, Fvector& v
 	if (!DoCharacterShellCollide())
 		m_pPhysicsShell->SetDeadBody();
 
-	if (m_eType != etBitting)
+	if (use_pelvis)
 		K->LL_SetBoneRoot(anim_root);
 
 
@@ -1182,7 +1204,7 @@ void CCharacterPhysicsSupport::CreateShell(CObject* who, Fvector& dp, Fvector& v
 	K->CalculateBones(TRUE);
 
 
-	if (m_eType != etBitting)
+	if (use_pelvis)
 		K->LL_SetBoneRoot(physics_root);
 	//reset_root_bone_start_pose( *m_pPhysicsShell );
 
