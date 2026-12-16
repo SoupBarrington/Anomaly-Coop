@@ -1,8 +1,8 @@
 # Launch 3 Anomaly instances at once, then place windows on 2560x1440.
 # Window size: 1176x664
-# 1) Game            -> center bottom (692, 720)
-# 2) Game copy       -> left top      (0, 0)
-# 3) Game copy 2     -> right top     (1384, 0)
+# 1) Game            -> left top      (0, 0)
+# 2) Game copy       -> right top     (1384, 0)
+# 3) Game copy 2     -> center bottom (692, 700)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -60,9 +60,9 @@ $winW = 1176
 $winH = 664
 
 $instances = @(
-  @{ Path = Join-Path $PSScriptRoot 'Game\bin\AnomalyDX11AVX.exe';       X = 692;  Y = 776; Label = '1 center-bottom' },
-  @{ Path = Join-Path $PSScriptRoot 'Game copy\bin\AnomalyDX11AVX.exe';  X = 0;    Y = 0;   Label = '2 left-top' },
-  @{ Path = Join-Path $PSScriptRoot 'Game copy 2\bin\AnomalyDX11AVX.exe'; X = 1384; Y = 0;   Label = '3 right-top' }
+  @{ Path = Join-Path $PSScriptRoot 'Game\bin\AnomalyDX11AVX.exe';       X = 692;  Y = 776; Label = '2 left-top' },
+  @{ Path = Join-Path $PSScriptRoot 'Game copy\bin\AnomalyDX11AVX.exe';  X = 0;    Y = 0;   Label = '3 right-top' },
+  @{ Path = Join-Path $PSScriptRoot 'Game copy 2\bin\AnomalyDX11AVX.exe'; X = 1384; Y = 0;   Label = '1 center-bottom' }
 )
 
 foreach ($inst in $instances) {
