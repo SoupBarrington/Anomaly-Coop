@@ -43,9 +43,16 @@ public:
 	virtual bool IsVisibleForZones() { return false; }
 	void EnableLevelChanger(bool b) { m_b_enabled = b; }
 	bool IsLevelChangerEnabled() const { return m_b_enabled; }
+	// [COOP-DBG] true when this gate's next graph vertex is on level_name.
+	bool debug_destination_is(const char* level_name) const;
+	// [COOP-DBG] moves the actor onto this gate and sends the same travel touch as contact.
+	void debug_fire();
 	void SetLEvelChangerInvitationStr(LPCSTR str) { m_invite_str = str; }
 	//serialization
 	virtual BOOL net_SaveRelevant();
 	virtual void save(NET_Packet& output_packet);
 	virtual void load(IReader& input_packet);
 };
+
+// [COOP-DBG] fires the first gate whose destination level matches.
+bool coop_debug_fire_level(const char* level_name);

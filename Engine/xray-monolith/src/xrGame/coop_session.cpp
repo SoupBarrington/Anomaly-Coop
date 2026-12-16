@@ -16,6 +16,9 @@
 #include "Level.h"
 #include "gameobject.h"
 #include "ai_object_location.h"
+#include "actor.h"
+#include "entity_alive.h"
+#include "level_changer.h"
 #include "level_bullet_manager.h"
 #include "ai_space.h"
 #include "alife_simulator.h"
@@ -3294,16 +3297,160 @@ public:
 	}
 };
 
+void coop_debug_poll()
+{
+	string_path path;
+	FS.update_path(path, "$app_data_root$", "coop_cmd.txt");
+	if (!FS.exist(path)) return;
+	IReader* reader = FS.r_open(path);
+	if (!reader) return;
+	const int length = reader->length();
+	if (length <= 0 || length > 4096)
+	{
+		FS.r_close(reader);
+		DeleteFileA(path);
+		return;
+	}
+	char text[4097];
+	reader->r(text, length);
+	text[length] = 0;
+	FS.r_close(reader);
+	DeleteFileA(path);
+	Msg("[COOP-DBG] cmd file");
+	char* cursor = text;
+	while (cursor && *cursor)
+	{
+		char* end = cursor;
+		while (*end && *end != '\n' && *end != '\r') ++end;
+		char saved = *end;
+		*end = 0;
+		if (cursor[0])
+		{
+			Msg("[COOP-DBG] exec %s", cursor);
+			Console->Execute(cursor);
+		}
+		if (!saved) break;
+		cursor = end + 1;
+		if (saved == '\r' && *cursor == '\n') ++cursor;
+	}
+}
+
+namespace {
+class CCC_CoopDebug : public IConsole_Command
+{
+public:
+	CCC_CoopDebug(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = false; }
+	virtual void Execute(LPCSTR args)
+	{
+		char verb[32];
+		char rest[96];
+		verb[0] = 0;
+		rest[0] = 0;
+		if (!args || sscanf(args, "%31s %95s", verb, rest) < 1)
+		{
+			Msg("[COOP-DBG] usage: coop_dbg go <level> | kill | die | where | corpse <id>");
+			return;
+		}
+		if (!xr_strcmp(verb, "where"))
+		{
+			const char* level = g_pGameLevel ? Level().name().c_str() : "";
+			if (Actor())
+				Msg("[COOP-DBG] where level=%s at=(%.2f,%.2f,%.2f) alive=%d", level ? level : "",
+					Actor()->Position().x, Actor()->Position().y, Actor()->Position().z, Actor()->g_Alive() ? 1 : 0);
+			else
+				Msg("[COOP-DBG] where level=%s actor=0", level ? level : "");
+			return;
+		}
+		if (!xr_strcmp(verb, "go"))
+		{
+			if (!rest[0] || !g_pGameLevel)
+			{
+				Msg("[COOP-DBG] go needs a loaded level name");
+				return;
+			}
+			coop_debug_fire_level(rest);
+			return;
+		}
+		if (!xr_strcmp(verb, "kill"))
+		{
+			if (!Actor() || !ai().get_alife())
+			{
+				Msg("[COOP-DBG] kill needs an actor");
+				return;
+			}
+			CEntityAlive* best = nullptr;
+			float best_d = flt_max;
+			const auto& registry = ai().alife().objects().objects();
+			for (auto it = registry.begin(); it != registry.end(); ++it)
+			{
+				auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(it->second);
+				if (!creature || !creature->g_Alive() || smart_cast<CSE_ALifeCreatureActor*>(it->second)) continue;
+				auto* live = smart_cast<CEntityAlive*>(Level().Objects.net_Find(it->first));
+				if (!live || live == Actor() || !live->g_Alive()) continue;
+				const float distance = live->Position().distance_to_sqr(Actor()->Position());
+				if (distance < best_d) { best_d = distance; best = live; }
+			}
+			if (!best)
+			{
+				Msg("[COOP-DBG] kill found nobody");
+				return;
+			}
+			Msg("[COOP-DBG] kill id=%u section=%s dist=%.1f", unsigned(best->ID()), best->cNameSect().c_str(), _sqrt(best_d));
+			best->KillEntity(Actor()->ID());
+			return;
+		}
+		if (!xr_strcmp(verb, "die"))
+		{
+			if (!Actor() || !Actor()->g_Alive())
+			{
+				Msg("[COOP-DBG] die: actor already dead or missing");
+				return;
+			}
+			Msg("[COOP-DBG] die");
+			Actor()->KillEntity(Actor()->ID());
+			return;
+		}
+		if (!xr_strcmp(verb, "corpse"))
+		{
+			const u16 id = u16(atoi(rest));
+			if (!id || !ai().get_alife())
+			{
+				Msg("[COOP-DBG] corpse needs an id");
+				return;
+			}
+			auto* object = ai().alife().objects().object(id, true);
+			auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(object);
+			if (!object || !creature)
+			{
+				Msg("[COOP-DBG] corpse missing id=%u", unsigned(id));
+				return;
+			}
+			auto* live = smart_cast<CEntityAlive*>(g_pGameLevel ? Level().Objects.net_Find(id) : nullptr);
+			Msg("[COOP-DBG] corpse id=%u section=%s server_alive=%d server_at=(%.2f,%.2f,%.2f) runtime=%d runtime_alive=%d",
+				unsigned(id), object->s_name.c_str(), creature->g_Alive() ? 1 : 0,
+				object->o_Position.x, object->o_Position.y, object->o_Position.z,
+				live ? 1 : 0, live && live->g_Alive() ? 1 : 0);
+			if (live)
+				Msg("[COOP-DBG] corpse runtime_at=(%.2f,%.2f,%.2f)", live->Position().x, live->Position().y, live->Position().z);
+			return;
+		}
+		Msg("[COOP-DBG] unknown %s", verb);
+	}
+};
+}
+
 void coop_register_commands()
 {
 	static CCC_CoopHost host_cmd("host");
 	static CCC_CoopJoin join_cmd("join");
 	static CCC_CoopLeave leave_cmd("leave");
 	static CCC_CoopStatus status_cmd("status");
+	static CCC_CoopDebug debug_cmd("coop_dbg");
 	Console->AddCommand(&host_cmd);
 	Console->AddCommand(&join_cmd);
 	Console->AddCommand(&leave_cmd);
 	Console->AddCommand(&status_cmd);
+	Console->AddCommand(&debug_cmd);
 }
 
 void coop_tick()

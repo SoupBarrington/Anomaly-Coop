@@ -174,6 +174,40 @@ bool CLevelChanger::get_reject_pos(Fvector& p, Fvector& r)
 	return false;
 }
 
+bool CLevelChanger::debug_destination_is(const char* level_name) const
+{
+	if (!level_name || !level_name[0] || !ai().get_game_graph()) return false;
+	const auto* vertex = ai().game_graph().vertex(m_game_vertex_id);
+	if (!vertex) return false;
+	const char* name = *ai().game_graph().header().level(vertex->level_id()).name();
+	return name && !xr_strcmp(name, level_name);
+}
+
+void CLevelChanger::debug_fire()
+{
+	if (!Actor() || !ai().get_game_graph()) return;
+	const auto* vertex = ai().game_graph().vertex(m_game_vertex_id);
+	if (!vertex) return;
+	const char* name = *ai().game_graph().header().level(vertex->level_id()).name();
+	Fvector dir; dir.set(0.f, 0.f, 0.f);
+	Actor()->MoveActor(Position(), dir);
+	coop_travel_touch(name, m_game_vertex_id, m_position.x, m_position.y, m_position.z, m_angles.y);
+	Msg("[COOP-DBG] travel fire dest=%s gate=(%.2f,%.2f,%.2f) at=(%.2f,%.2f,%.2f)", name ? name : "?",
+		Position().x, Position().y, Position().z, m_position.x, m_position.y, m_position.z);
+}
+
+bool coop_debug_fire_level(const char* level_name)
+{
+	for (auto* changer : g_lchangers)
+	{
+		if (!changer || !changer->debug_destination_is(level_name)) continue;
+		changer->debug_fire();
+		return true;
+	}
+	Msg("[COOP-DBG] travel fire missed dest=%s gates=%u", level_name ? level_name : "?", unsigned(g_lchangers.size()));
+	return false;
+}
+
 bool CLevelChanger::feel_touch_contact(CObject* object)
 {
     if (coop_level_change_locked())

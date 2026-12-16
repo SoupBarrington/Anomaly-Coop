@@ -7,6 +7,8 @@
 void coop_register_commands();
 void coop_tick();
 void coop_shutdown();
+// [COOP-DBG] reads $app_data_root$\coop_cmd.txt and runs each line in the console.
+void coop_debug_poll();
 
 // true: вызывающий обязан выйти, не начав загрузку или смену карты.
 // Срабатывает только из состояния InMap. Быстрое сохранение сюда не входит.
