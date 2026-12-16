@@ -229,6 +229,19 @@ static void reset_travel_wire()
     g_return_disconnected = false;
     g_return_ready = false;
 }
+
+static void reset_travel_trip()
+{
+    // A finished trip must not look like the next one already left the map.
+    g_travel_disconnected = false;
+    g_travel_started = false;
+    g_travel_announced = false;
+    g_travel_identity = false;
+    g_travel_identity_waiting = false;
+    g_travel_identity_at = 0;
+    g_travel_mismatch = false;
+    g_travel_authority = false;
+}
 static u32 g_last_pose = 0;
 static u32 g_last_stalker_view=0;
 static bool g_local_dead = false;
@@ -1604,7 +1617,7 @@ static void begin_mirror_return(const char* level)
     if (g_return_loading || g_travel_loading || !travel_name_ok(level)) return;
     xr_strcpy(g_return_level, level);
     xr_strcpy(g_level, level);
-    g_travel_authority = false;
+    reset_travel_trip();
     g_travel_expect = false;
     g_window_active = false;
     // The first join already finished its kit and cleared the script pending state.
@@ -2696,10 +2709,10 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
         const float x = rd_float(body + 4), y = rd_float(body + 8), z = rd_float(body + 12), yaw = rd_float(body + 16);
         const u32 node = rd_u32(body + 20);
         const u16 graph = rd_u16(body + 24);
-        if (!killer || killer == id || killer == u16(-1))
+        // The single-player actor id is 0. A player kill used to look like "no killer" and the host kept the old pose.
+        if (killer == id)
             note_map_death_self(id, killer);
-        else
-            apply_map_death(id, x, y, z, yaw, node, graph);
+        apply_map_death(id, x, y, z, yaw, node, graph);
         return true;
     }
     if (type == MSG_TRAVEL && g_session_host)
@@ -2835,6 +2848,7 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
             return false;
         }
         g_travel_expect = false;
+        reset_travel_trip();
         g_travel_loading = true;
         Msg("* coop travel file level=%s bytes=%u", g_travel_level, g_travel_total);
         return true;
@@ -3301,22 +3315,27 @@ void coop_debug_poll()
 {
 	string_path path;
 	FS.update_path(path, "$app_data_root$", "coop_cmd.txt");
-	if (!FS.exist(path)) return;
-	IReader* reader = FS.r_open(path);
-	if (!reader) return;
-	const int length = reader->length();
-	if (length <= 0 || length > 4096)
+	// [COOP-DBG] FS.exist only sees files cached at startup. Rename first so a newer command is not deleted with this one.
+	string_path held;
+	xr_strcpy(held, path);
+	xr_strcat(held, ".read");
+	DeleteFileA(held);
+	if (!MoveFileA(path, held)) return;
+	const HANDLE file = CreateFileA(held, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE)
 	{
-		FS.r_close(reader);
-		DeleteFileA(path);
+		DeleteFileA(held);
 		return;
 	}
 	char text[4097];
-	reader->r(text, length);
+	DWORD length = 0;
+	const BOOL read = ReadFile(file, text, 4096, &length, nullptr);
+	CloseHandle(file);
+	DeleteFileA(held);
+	if (!read || length == 0 || length > 4096)
+		return;
 	text[length] = 0;
-	FS.r_close(reader);
-	DeleteFileA(path);
-	Msg("[COOP-DBG] cmd file");
+	Msg("[COOP-DBG] cmd file %s", path);
 	char* cursor = text;
 	while (cursor && *cursor)
 	{
@@ -3327,12 +3346,16 @@ void coop_debug_poll()
 		if (cursor[0])
 		{
 			Msg("[COOP-DBG] exec %s", cursor);
-			Console->Execute(cursor);
+			if (Console)
+				Console->Execute(cursor);
+			else
+				Msg("[COOP-DBG] exec skipped, no console");
 		}
 		if (!saved) break;
 		cursor = end + 1;
 		if (saved == '\r' && *cursor == '\n') ++cursor;
 	}
+	FlushLog();
 }
 
 namespace {
@@ -3383,8 +3406,9 @@ public:
 			const auto& registry = ai().alife().objects().objects();
 			for (auto it = registry.begin(); it != registry.end(); ++it)
 			{
-				auto* creature = smart_cast<CSE_ALifeCreatureAbstract*>(it->second);
-				if (!creature || !creature->g_Alive() || smart_cast<CSE_ALifeCreatureActor*>(it->second)) continue;
+				auto* creature = smart_cast<CSE_ALifeMonsterAbstract*>(it->second);
+				// Stalkers inherit the monster class. The step checks a mutant corpse.
+				if (!creature || smart_cast<CSE_ALifeHumanAbstract*>(it->second) || !creature->g_Alive()) continue;
 				auto* live = smart_cast<CEntityAlive*>(Level().Objects.net_Find(it->first));
 				if (!live || live == Actor() || !live->g_Alive()) continue;
 				const float distance = live->Position().distance_to_sqr(Actor()->Position());
@@ -3453,8 +3477,36 @@ void coop_register_commands()
 	Console->AddCommand(&debug_cmd);
 }
 
+static void debug_handshake()
+{
+	// [COOP-DBG] once a second while the peer is not yet in the map.
+	static u32 last = 0;
+	const u32 now = GetTickCount();
+	if (g_state == ST_IDLE || g_peer.phase == PH_NONE || g_peer.phase == PH_LIVE || u32(now - last) < 1000)
+		return;
+	last = now;
+	// [COOP-DBG] Actor() crashes here while the client is still in the menu.
+	Msg("[COOP-DBG] handshake state=%u phase=%u world=%u out=%u boot_age=%u",
+		unsigned(g_state), unsigned(g_peer.phase), unsigned(g_world_phase), unsigned(g_peer.out_len),
+		g_boot_received ? u32(now - g_boot_received) : 0);
+	FlushLog();
+}
+
+static void debug_flush()
+{
+	// [COOP-DBG] Msg only fills memory. The file is rewritten by FlushLog, and once the peer is in the map nothing else calls it.
+	static u32 last = 0;
+	const u32 now = GetTickCount();
+	if (u32(now - last) < 1000)
+		return;
+	last = now;
+	FlushLog();
+}
+
 void coop_tick()
 {
+	debug_flush();
+	debug_handshake();
     if (g_state == ST_CANCELLING_LOAD) {
         if (!coop_world_native_load_pending()) {
             coop_world_abort(); // queues disconnect once; net_Stop releases the installed snapshot

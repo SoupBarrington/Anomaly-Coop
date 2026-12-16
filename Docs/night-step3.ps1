@@ -1,71 +1,211 @@
-# Night check A: host on a Cordon save, client joins, both travel by the same gate touch the game uses.
+# Night check A. Host loads night.scop, client joins, travel is the same gate touch the game uses.
 $ErrorActionPreference = "Continue"
 $root = "E:\utor dwnlds\Anomaly"
 $hostRoot = Join-Path $root "Game"
 $clientRoot = Join-Path $root "Game copy"
+$clientFallback = Join-Path $root "Game copy 2"
+$procs = @()
+
 function LogPath([string]$gameRoot) { Join-Path $gameRoot "appdata\logs\xray_barrington.log" }
+function Say([string]$text) { Write-Host $text }
 function Send-Cmd([string]$gameRoot, [string]$text) {
   $dir = Join-Path $gameRoot "appdata"
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  Set-Content -LiteralPath (Join-Path $dir "coop_cmd.txt") -Value ($text + "`n") -Encoding ASCII
-  Write-Output "cmd $($gameRoot | Split-Path -Leaf): $text"
+  $path = Join-Path $dir "coop_cmd.txt"
+  [System.IO.File]::WriteAllText($path, ($text + "`n"), [System.Text.Encoding]::ASCII)
+  Say ("cmd " + (Split-Path $gameRoot -Leaf) + ": " + $text)
 }
-function Wait-Log([string]$log, [string]$pat, [int]$sec) {
+function Read-Log([string]$log) {
+  if (-not (Test-Path -LiteralPath $log)) { return @() }
+  try {
+    $fs = [System.IO.File]::Open($log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $sr = New-Object System.IO.StreamReader($fs)
+    $text = $sr.ReadToEnd()
+    $sr.Close()
+    if (-not $text) { return @() }
+    return @($text -split "`r?`n")
+  } catch { return @() }
+}
+function LineCount([string]$log) { return @(Read-Log $log).Count }
+function Wait-New([string]$log, [string]$pat, [int]$sec, [int]$from) {
   $deadline = (Get-Date).AddSeconds($sec)
   while ((Get-Date) -lt $deadline) {
-    if ((Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -Pattern $pat -Quiet)) { return $true }
+    $lines = @(Read-Log $log)
+    if ($lines.Count -gt $from) {
+      $hit = $lines[$from..($lines.Count - 1)] | Select-String -Pattern $pat | Select-Object -Last 1
+      if ($hit) { return [string]$hit.Line }
+    }
     Start-Sleep -Seconds 2
   }
-  return $false
+  return $null
 }
-cmd /c "taskkill /F /IM AnomalyDX11AVX.exe >nul 2>&1"
+function Dump([string]$log, [string]$title) {
+  Say "---- $title ----"
+  $lines = @(Read-Log $log)
+  if ($lines.Count -eq 0) { Say "missing $log"; return }
+  $lines | Select-String -Pattern "COOP-DBG|! coop|\* coop |FATAL|Failed to start|Cannot find saved|Can't start" |
+    Select-Object -Last 40 | ForEach-Object { Say $_.Line }
+}
+function Stop-Games {
+  cmd /c "taskkill /F /IM AnomalyDX11AVX.exe >nul 2>&1"
+}
+
+Stop-Games
 Start-Sleep -Seconds 2
 $sg = Join-Path $hostRoot "appdata\savedgames"
-Copy-Item -LiteralPath (Join-Path $sg "coop - quicksave_6.scop") -Destination (Join-Path $sg "night.scop") -Force
-if (Test-Path -LiteralPath (Join-Path $sg "coop - quicksave_6.scoc")) {
-  Copy-Item -LiteralPath (Join-Path $sg "coop - quicksave_6.scoc") -Destination (Join-Path $sg "night.scoc") -Force
+if (-not (Test-Path -LiteralPath (Join-Path $sg "night.scop"))) {
+  Copy-Item -LiteralPath (Join-Path $sg "coop - quicksave_6.scop") -Destination (Join-Path $sg "night.scop") -Force
+  if (Test-Path -LiteralPath (Join-Path $sg "coop - quicksave_6.scoc")) {
+    Copy-Item -LiteralPath (Join-Path $sg "coop - quicksave_6.scoc") -Destination (Join-Path $sg "night.scoc") -Force
+  }
 }
-foreach ($g in @($hostRoot, $clientRoot)) {
+$stamp = Get-Date -Format "HHmmss"
+foreach ($g in @($hostRoot, $clientRoot, $clientFallback)) {
   $log = LogPath $g
-  if (Test-Path -LiteralPath $log) { Move-Item -LiteralPath $log -Destination "$log.nightbak" -Force }
+  if (Test-Path -LiteralPath $log) { Move-Item -LiteralPath $log -Destination "$log.$stamp" -Force }
+  foreach ($stale in @("coop_cmd.txt", "coop_cmd.txt.read")) {
+    $cmd = Join-Path $g "appdata\$stale"
+    if (Test-Path -LiteralPath $cmd) { Remove-Item -LiteralPath $cmd -Force }
+  }
 }
-Write-Output "start host"
-$hostProc = Start-Process -FilePath (Join-Path $hostRoot "bin\AnomalyDX11AVX.exe") -WorkingDirectory (Join-Path $hostRoot "bin") -PassThru
+
+Say "start host"
+$procs += Start-Process -FilePath (Join-Path $hostRoot "bin\AnomalyDX11AVX.exe") -WorkingDirectory (Join-Path $hostRoot "bin") -PassThru
 $hostLog = LogPath $hostRoot
-if (-not (Wait-Log $hostLog "Starting Main Loop" 180)) { Write-Output "FAIL host main loop"; Get-Content -LiteralPath $hostLog -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
-Write-Output "host menu"
-Start-Sleep -Seconds 3
+if (-not (Wait-New $hostLog "Starting Main Loop" 180 0)) { Dump $hostLog "host boot"; Stop-Games; exit 1 }
+Start-Sleep -Seconds 2
+$from = LineCount $hostLog
+Send-Cmd $hostRoot "g_always_active 1"
+if (-not (Wait-New $hostLog "\[COOP-DBG\] exec g_always_active" 15 $from)) { Say "FAIL always active was not applied"; Dump $hostLog "active"; Stop-Games; exit 1 }
+$from = LineCount $hostLog
 Send-Cmd $hostRoot "start server(night/single/alife/load)"
-$ready = $false
-for ($i = 0; $i -lt 40; $i++) {
-  Start-Sleep -Seconds 5
+$exec = Wait-New $hostLog "\[COOP-DBG\] exec start server" 20 $from
+if (-not $exec) { Say "FAIL command file was not read"; Dump $hostLog "host cmd"; Stop-Games; exit 1 }
+Say $exec
+$where = $null
+for ($i = 0; $i -lt 45; $i++) {
+  Start-Sleep -Seconds 4
   Send-Cmd $hostRoot "coop_dbg where"
-  Start-Sleep -Seconds 2
-  if ((Test-Path -LiteralPath $hostLog) -and (Select-String -LiteralPath $hostLog -Pattern "\[COOP-DBG\] where level=.+ at=" -Quiet)) { $ready = $true; break }
-  if ((Test-Path -LiteralPath $hostLog) -and (Select-String -LiteralPath $hostLog -Pattern "FATAL ERROR" -Quiet)) { Write-Output "FAIL host fatal"; exit 1 }
+  $where = Wait-New $hostLog "\[COOP-DBG\] where level=\S+ at=" 6 $from
+  if ($where) { break }
+  $bad = Wait-New $hostLog "Failed to start server|Cannot find saved|Can't start game|FATAL ERROR" 1 $from
+  if ($bad) { Say "FAIL load: $bad"; Dump $hostLog "host load"; Stop-Games; exit 1 }
 }
-if (-not $ready) {
-  Write-Output "FAIL host never entered a level"
-  if (Test-Path -LiteralPath $hostLog) { Select-String -LiteralPath $hostLog -Pattern "COOP-DBG|FATAL|Cannot|start server|level" | Select-Object -Last 30 | ForEach-Object { $_.Line } }
+if (-not $where) { Say "FAIL host never entered a level"; Dump $hostLog "host load"; Stop-Games; exit 1 }
+Say "HOST $where"
+$from = LineCount $hostLog
+Send-Cmd $hostRoot "g_god 1"
+$god = Wait-New $hostLog "\[COOP-DBG\] exec g_god" 15 $from
+if (-not $god) { Say "FAIL god mode was not applied"; Dump $hostLog "god"; Stop-Games; exit 1 }
+Say $god
+$from = LineCount $hostLog
+Send-Cmd $hostRoot "g_always_active 1"
+if (-not (Wait-New $hostLog "\[COOP-DBG\] exec g_always_active" 15 $from)) { Say "FAIL always active dropped after load"; Stop-Games; exit 1 }
+$from = LineCount $hostLog
+Send-Cmd $hostRoot "host"
+$listen = Wait-New $hostLog "listening on port 5447" 30 $from
+if (-not $listen) { Say "FAIL not listening"; Dump $hostLog "host listen"; Stop-Games; exit 1 }
+Say $listen
+$quietFrom = Get-Date
+$lastLines = LineCount $hostLog
+$quietDeadline = (Get-Date).AddMinutes(12)
+while ((Get-Date) -lt $quietDeadline) {
+  Start-Sleep -Seconds 5
+  $nowLines = LineCount $hostLog
+  if ($nowLines -eq $lastLines) {
+    if (((Get-Date) - $quietFrom).TotalSeconds -ge 20) { break }
+  } else {
+    $lastLines = $nowLines
+    $quietFrom = Get-Date
+  }
+}
+Say ("host log quiet lines=" + $lastLines)
+
+function Join-Client([string]$gameRoot) {
+  Say ("start client " + (Split-Path $gameRoot -Leaf))
+  $script:procs += Start-Process -FilePath (Join-Path $gameRoot "bin\AnomalyDX11AVX.exe") -WorkingDirectory (Join-Path $gameRoot "bin") -PassThru
+  $log = LogPath $gameRoot
+  if (-not (Wait-New $log "Starting Main Loop" 180 0)) { Dump $log "client boot"; return $false }
+  Start-Sleep -Seconds 2
+  $activeFrom = LineCount $log
+  Send-Cmd $gameRoot "g_always_active 1"
+  if (-not (Wait-New $log "\[COOP-DBG\] exec g_always_active" 15 $activeFrom)) { Dump $log "client active"; return $false }
+  Send-Cmd $gameRoot "join 127.0.0.1"
+  $hostFrom = LineCount $hostLog
+  $welcome = Wait-New $hostLog "coop welcome player=" 600 $hostFrom
+  if ($welcome) { Say $welcome; return $true }
+  Dump $hostLog "host join"
+  Dump $log "client join"
+  return $false
+}
+
+if (-not (Join-Client $clientRoot)) {
+  Stop-Games
+  Say "FAIL client join"
   exit 1
 }
-Write-Output "host in level"
-Send-Cmd $hostRoot "host"
-if (-not (Wait-Log $hostLog "listening on port 5447" 30)) { Write-Output "FAIL not listening"; exit 1 }
-Write-Output "host listening"
-$clientProc = Start-Process -FilePath (Join-Path $clientRoot "bin\AnomalyDX11AVX.exe") -WorkingDirectory (Join-Path $clientRoot "bin") -PassThru
 $clientLog = LogPath $clientRoot
-if (-not (Wait-Log $clientLog "Starting Main Loop" 180)) { Write-Output "FAIL client main loop"; exit 1 }
-Start-Sleep -Seconds 3
-Send-Cmd $clientRoot "join 127.0.0.1"
-$joined = $false
-for ($i = 0; $i -lt 90; $i++) {
-  Start-Sleep -Seconds 2
-  if (-not (Get-Process -Id $clientProc.Id -ErrorAction SilentlyContinue)) { Write-Output "FAIL client died"; Get-Content -LiteralPath $clientLog -Tail 40; exit 1 }
-  if ((Test-Path -LiteralPath $clientLog) -and (Select-String -LiteralPath $clientLog -Pattern "coop welcome|character create|NEED_WORLD|await" -Quiet)) { $joined = $true; break }
-}
-Write-Output "client marker=$joined"
-if (Test-Path -LiteralPath $clientLog) {
-  Select-String -LiteralPath $clientLog -Pattern "coop |COOP-DBG|FATAL" | Select-Object -Last 40 | ForEach-Object { $_.Line }
-}
-Write-Output "HOST_PID=$($hostProc.Id) CLIENT_PID=$($clientProc.Id)"
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "coop_dbg where"
+$clientWhere = Wait-New $clientLog "\[COOP-DBG\] where level=\S+ at=" 180 $from
+Say "CLIENT $clientWhere"
+if (-not $clientWhere) { Dump $clientLog "client where"; Stop-Games; exit 1 }
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "g_god 1"
+Say ("GOD " + (Wait-New $clientLog "\[COOP-DBG\] exec g_god" 15 $from))
+
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "coop_dbg go k00_marsh"
+$fired = Wait-New $clientLog "\[COOP-DBG\] travel fire" 20 $from
+Say "FIRE $fired"
+if ($fired -match "missed") { Dump $clientLog "travel"; Stop-Games; exit 1 }
+$loaded = Wait-New $clientLog "\* coop travel loaded level=k00_marsh" 360 $from
+Say "LOADED $loaded"
+if (-not $loaded) { Dump $clientLog "marsh"; Dump $hostLog "host marsh"; Stop-Games; exit 1 }
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "g_god 1"
+Say ("GOD " + (Wait-New $clientLog "\[COOP-DBG\] exec g_god" 15 $from))
+
+$from = LineCount $clientLog
+$hostFrom = LineCount $hostLog
+Send-Cmd $clientRoot "coop_dbg kill"
+$sent = Wait-New $clientLog "\* coop map death sent" 30 $from
+$id = $null
+if ($sent -match "id=(\d+)") { $id = $Matches[1] }
+# The host rewrites the whole log every second, so a line index taken before the kill can sit past the rewritten file.
+$applied = $null
+if ($id) { $applied = Wait-New $hostLog ("\* coop map death applied id=" + $id + " ") 60 0 }
+Say "SENT $sent"
+Say "APPLIED $applied"
+if (-not $sent -or -not $applied) { Dump $clientLog "kill"; Dump $hostLog "kill host"; Stop-Games; exit 1 }
+$sentAt = $null
+$appliedAt = $null
+if ($sent -match "at=\([^)]*\)") { $sentAt = $Matches[0] }
+if ($applied -match "at=\([^)]*\)") { $appliedAt = $Matches[0] }
+Say "POSE sent=$sentAt applied=$appliedAt id=$id"
+
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "coop_dbg go l01_escape"
+$back = Wait-New $clientLog "\* coop mirror loaded level=l01_escape" 360 $from
+Say "BACK $back"
+if (-not $back) { Dump $clientLog "return"; Dump $hostLog "return host"; Stop-Games; exit 1 }
+
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "coop_dbg go k00_marsh"
+$again = Wait-New $clientLog "\* coop travel loaded level=k00_marsh" 360 $from
+Say "AGAIN $again"
+if (-not $again) { Dump $clientLog "reentry"; Dump $hostLog "reentry host"; Stop-Games; exit 1 }
+
+$from = LineCount $clientLog
+Send-Cmd $clientRoot "coop_dbg corpse $id"
+$corpse = Wait-New $clientLog "\[COOP-DBG\] corpse id=$id" 20 $from
+Say "CORPSE $corpse"
+$runtime = Wait-New $clientLog "\[COOP-DBG\] corpse runtime_at=" 5 $from
+Say "RUNTIME $runtime"
+if ($corpse -match "server_at=\([^)]*\)") { Say ("SERVER_AT " + $Matches[0]) }
+$same = $false
+if ($appliedAt -and $corpse -match [regex]::Escape($appliedAt.Replace("at=", "server_at="))) { $same = $true }
+$dead = $corpse -match "server_alive=0" -and $corpse -match "runtime=1" -and $corpse -match "runtime_alive=0"
+if ($same -and $dead) { Say "PASS corpse at the kill point and present as a dead body" }
+else { Say "FAIL pose_match=$same dead_body=$dead"; Dump $clientLog "corpse"; exit 1 }
+Say "DONE"
