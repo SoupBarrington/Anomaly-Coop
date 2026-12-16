@@ -22,6 +22,10 @@
 
 Прогон 6 на `B5BB11F1…`: смерть пса применена в той же точке (`sent at=(341.66,1.08,35.46)`, `applied` то же, id=25951). Возврат на Кордон: `* coop mirror loaded level=l01_escape`. Второй уход остался на Кордоне: `! coop travel loaded l01_escape, expected k00_marsh`. Флаг `g_travel_disconnected` от первой поездки не сбрасывался, вторая не рвала карту. B098, `reset_travel_trip()`.
 
+Прогон 7 на `137EB5D3…`: поза совпала (`id=25951 dog_weak_bulterier at=(337.72,0.88,34.82)`), возврат и второй заход загрузились (`AGAIN * coop travel loaded level=k00_marsh objects=1301 granted=1286`). Трупа нет: `[COOP-DBG] corpse missing id=25951`. Соседи `25950` и `25952` появились.
+
+Прогон 8 на `35B65C0D…`: гипотеза «сохранение пропускает `redundant()`» не подтвердилась. `dog_weak_red` id=25952, `at=(341.01,1.24,37.31)` совпали. `[COOP-DBG] map death kept id=25952 stay=235926000000 redundant_before=0 redundant_after=0` — интервал лёжки около 7.5 лет, труп не лишний. На возврате хост сохранил 26246 объектов. К следующему пакету `[COOP-DBG] travel save death id=25952 present=0`, в сейве уже 26240, клиенту выдано 1289 вместо 1290. Повторный заход: `[COOP-DBG] corpse missing id=25952`. Объект удаляется из реестра между возвратом на Кордон и вторым пакетом, не отбором при записи. Снимок `Backups/2026-12-16-0917-before-corpse-stay`. Точка отката до обнуления времени смерти: `66155b2`.
+
 ## B. Смерть игрока без экрана конца и без нового сейва
 
 Статус: не начато.
@@ -34,7 +38,8 @@
 
 ## [COOP-DBG]
 
-- `Engine/xray-monolith/src/xrGame/coop_session.cpp` — `coop_debug_poll`, команда `coop_dbg`
+- `Engine/xray-monolith/src/xrGame/coop_session.cpp` — `coop_debug_poll`, команда `coop_dbg` (`where`, `go`, `kill`, `die`, `corpse`), `debug_handshake`, `debug_flush` раз в секунду, `[COOP-DBG] map death kept`, `[COOP-DBG] travel save death`
+- `Engine/xray-monolith/src/xrGame/level_changer.cpp` — `[COOP-DBG] travel fire`
 - `Engine/xray-monolith/src/xrGame/coop_session.h` — объявление `coop_debug_poll`
 - `Engine/xray-monolith/src/xrGame/GamePersistent.cpp` — вызов `coop_debug_poll` в `OnFrame`
 - `Engine/xray-monolith/src/xrGame/level_changer.cpp` / `.h` — `debug_fire`, `coop_debug_fire_level`

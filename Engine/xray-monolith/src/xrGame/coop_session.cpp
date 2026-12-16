@@ -1698,6 +1698,8 @@ static void remember_travel_attempt(const char* level)
     g_travel_at = GetTickCount();
 }
 
+static u16 g_debug_last_map_death = 0;
+
 static bool write_travel_package(const char* level, u32 objects, u16 graph_id)
 {
     if (!ai().get_alife() || !ai().get_game_graph() || !g_pGameLevel) return false;
@@ -1750,6 +1752,16 @@ static bool write_travel_package(const char* level, u32 objects, u16 graph_id)
     actor->o_torso.yaw = 0.f;
     actor->o_torso.pitch = 0.f;
     actor->o_torso.roll = 0.f;
+    if (g_debug_last_map_death)
+    {
+        auto* dead = ai().alife().objects().object(g_debug_last_map_death, true);
+        auto* dead_creature = smart_cast<CSE_ALifeCreatureAbstract*>(dead);
+        Msg("[COOP-DBG] travel save death id=%u present=%d alive=%d death_time=%I64u redundant=%d",
+            unsigned(g_debug_last_map_death), dead ? 1 : 0,
+            dead_creature && dead_creature->g_Alive() ? 1 : 0,
+            dead_creature ? dead_creature->m_game_death_time : 0ull,
+            dead && dead->redundant() ? 1 : 0);
+    }
     sim.save("coop_travel", false);
     actor->m_tGraphID = saved_graph;
     actor->m_tNodeID = saved_node;
@@ -2113,6 +2125,17 @@ static void apply_map_death(u16 id, float x, float y, float z, float yaw, u32 no
     auto* actor = sim.graph().actor();
     if (actor) creature->set_killer_id(actor->ID);
     sim.on_death(object, actor);
+    // Труп на чужой карте офлайн. Ненулевое время смерти делает его redundant(),
+    // сохранение такой объект пропускает, и повторный заход его не получает.
+    // Уже загруженные трупы живут с нулевым временем смерти по той же причине.
+    const int redundant_before = object->redundant() ? 1 : 0;
+    u64 stay = 0;
+    if (auto* monster = smart_cast<CSE_ALifeMonsterAbstract*>(object))
+        stay = monster->m_stay_after_death_time_interval;
+    creature->m_game_death_time = 0;
+    g_debug_last_map_death = id;
+    Msg("[COOP-DBG] map death kept id=%u stay=%I64u redundant_before=%d redundant_after=%d",
+        unsigned(id), stay, redundant_before, object->redundant() ? 1 : 0);
     Msg("* coop map death applied id=%u section=%s level=%s at=(%.2f,%.2f,%.2f)", unsigned(id), object->s_name.c_str(), name,
         object->o_Position.x, object->o_Position.y, object->o_Position.z);
 }
