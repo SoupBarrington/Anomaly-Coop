@@ -39,7 +39,7 @@
 // Длина не включает сами 4 байта заголовка.
 // Номера 1-8 сохранены, 9 — подтверждение резерва id в обе стороны.
 
-static const u16 COOP_PROTO = 100; // 100 stores where a foreign-map creature died; 99 kept the host copy at its old A-Life point
+static const u16 COOP_PROTO = 101; // 101 rebinds the two bodies after the session host walks onto the other player's map
 static const u16 COOP_PORT = 5447;
 static const u16 COOP_MAP_ID = 1;
 static const u32 COOP_ID_BYTES = 8192;
@@ -91,7 +91,8 @@ enum CoopMsg : u16
     MSG_SHOT=34, MSG_SHOT_RESULT=35, MSG_MEDKIT_RETURN=36, MSG_STALKER_VIEW=37, MSG_HARVEST=38,
     MSG_MUZZLE=39, MSG_TRAVEL=40, MSG_TRAVEL_GRANT=41,
     MSG_TRAVEL_PACKAGE=42, MSG_TRAVEL_CHUNK=43, MSG_TRAVEL_ARRIVED=44, MSG_BREAK=45,
-    MSG_MAP_DEATH=46, MSG_MIRROR_READY=47
+    MSG_MAP_DEATH=46, MSG_MIRROR_READY=47,
+    MSG_REPLICA_ASK=48, MSG_REPLICA_MAP=49, MSG_REPLICA_IDS=50
 };
 
 enum CoopRefuse : u16
@@ -189,6 +190,11 @@ static bool g_travel_mismatch = false;
 static bool g_travel_authority = false;
 static bool g_travel_pending = false;
 static bool g_peer_away = false;
+static bool g_host_mirror = false;
+static bool g_host_mirror_loading = false;
+static u32 g_host_mirror_at = 0;
+static u32 g_host_mirror_named = 0;
+static char g_host_mirror_level[64] = {};
 static char g_return_level[64] = {};
 static bool g_arrival_valid = false;
 static float g_arrival_x = 0, g_arrival_y = 0, g_arrival_z = 0, g_arrival_yaw = 0;
@@ -222,6 +228,11 @@ static void reset_travel_wire()
     g_travel_authority = false;
     g_travel_pending = false;
     g_peer_away = false;
+    g_host_mirror = false;
+    g_host_mirror_loading = false;
+    g_host_mirror_at = 0;
+    g_host_mirror_named = 0;
+    g_host_mirror_level[0] = 0;
     g_return_level[0] = 0;
     g_arrival_valid = false;
     g_arrival_level[0] = 0;
@@ -1674,6 +1685,21 @@ static bool object_level_name(const CSE_ALifeDynamicObject* object, const char*&
 bool coop_level_frozen_object(CSE_ALifeDynamicObject* object)
 {
     if (!object || g_state == ST_IDLE) return false;
+    // The host's own body must come online on the map he is entering. Freezing it leaves him with no actor.
+    if (smart_cast<CSE_ALifeCreatureActor*>(object)) return false;
+    if (ai().get_alife())
+    {
+        auto* actor = ai().alife().graph().actor();
+        if (actor && object->ID_Parent == actor->ID) return false;
+    }
+    // The session host is standing on a map the other player already owns. His registry copy of that map stays still.
+    if (g_host_mirror)
+    {
+        const bool own = Actor() && (object->ID == Actor()->ID() || object->ID_Parent == Actor()->ID());
+        const char* mirror_name = nullptr;
+        if (!own && object_level_name(object, mirror_name) && !xr_strcmp(mirror_name, g_level))
+            return true;
+    }
     const char* name = nullptr;
     if (!object_level_name(object, name)) return false;
     if (!xr_strcmp(name, g_level)) return false;
@@ -1948,6 +1974,19 @@ static void finish_travel_load()
 static bool travel_quiet(u16 type)
 {
     if (!g_travel_loading && !g_travel_authority && !g_peer_away) return false;
+    if (g_host_mirror)
+    {
+        switch (type)
+        {
+        case MSG_POSE:
+        case MSG_APPEARANCE:
+        case MSG_SHOT:
+        case MSG_SHOT_RESULT:
+        case MSG_MUZZLE:
+        case MSG_DIED:
+            return false;
+        }
+    }
     switch (type)
     {
     case MSG_LEAVE:
@@ -1961,6 +2000,9 @@ static bool travel_quiet(u16 type)
     case MSG_BREAK:
     case MSG_MAP_DEATH:
     case MSG_MIRROR_READY:
+    case MSG_REPLICA_ASK:
+    case MSG_REPLICA_MAP:
+    case MSG_REPLICA_IDS:
         return false;
     default:
         return true;
@@ -1969,7 +2011,7 @@ static bool travel_quiet(u16 type)
 
 bool coop_session_holds_level()
 {
-    return g_travel_loading || g_return_loading;
+    return g_travel_loading || g_return_loading || g_host_mirror_loading;
 }
 
 bool coop_break_authority()
@@ -2172,9 +2214,51 @@ bool coop_remote_player_near(float x, float y, float z, float radius)
     return dx*dx+dy*dy+dz*dz <= radius*radius;
 }
 
+static void spawn_remote_if_known()
+{
+    if (coop_has_replica() || !ids_valid() || g_other_replica == u16(-1) || !g_remote_appearance.section[0]) return;
+    if (!coop_validate_appearance(g_remote_appearance)) return;
+    if (!coop_create_replica(g_id_server, g_id_epoch, g_other_replica, g_remote_appearance))
+        Msg("! coop replica rebind spawn failed");
+}
+
+static bool host_enter_peer_map(const char* level, u16 graph, float x, float y, float z, float yaw)
+{
+    if (g_host_mirror_loading || !g_pGameLevel || !ai().get_alife() || !ai().get_game_graph())
+        return false;
+    const CGameGraph& gg = ai().game_graph();
+    if (graph >= gg.header().vertex_count())
+        return false;
+    const auto* vertex = gg.vertex(graph);
+    if (!vertex)
+        return false;
+    GameGraph::_GRAPH_ID dest = graph;
+    u32 node = vertex->level_vertex_id();
+    Fvector pos;
+    const bool finite = x == x && y == y && z == z && fabsf(x) <= 100000.f && fabsf(y) <= 100000.f && fabsf(z) <= 100000.f;
+    if (finite) pos.set(x, y, z);
+    else pos = vertex->level_point();
+    Fvector ang; ang.set(0.f, fabsf(yaw) <= 100.f ? yaw : 0.f, 0.f);
+    xr_strcpy(g_host_mirror_level, level);
+    g_host_mirror_at = GetTickCount();
+    g_host_mirror_loading = true;
+    // The journal names the registry that this load destroys. End it while that registry is still alive.
+    coop_world_journal_end();
+    release_ids();
+    NET_Packet packet;
+    packet.w_begin(M_CHANGE_LEVEL);
+    packet.w(&dest, sizeof(dest));
+    packet.w(&node, sizeof(node));
+    packet.w_vec3(pos);
+    packet.w_vec3(ang);
+    Level().Send(packet, net_flags(TRUE));
+    Msg("* coop host mirror enter level=%s at=(%.2f,%.2f,%.2f)", level, pos.x, pos.y, pos.z);
+    return true;
+}
+
 void coop_travel_touch(const char* level, u16 graph, float x, float y, float z, float yaw)
 {
-    if (g_peer.phase != PH_LIVE || g_local_dead || !travel_name_ok(level) || g_travel_loading) return;
+    if (g_peer.phase != PH_LIVE || g_local_dead || !travel_name_ok(level) || g_travel_loading || g_host_mirror_loading) return;
     const u32 now = GetTickCount();
     if (!xr_strcmp(level, g_travel_last) && u32(now - g_travel_at) < 5000) return;
     if (g_peer.out_len) return;
@@ -2189,6 +2273,14 @@ void coop_travel_touch(const char* level, u16 graph, float x, float y, float z, 
         }
         const unsigned before = g_named_count;
         const u8 role = decide_travel(level, g_player);
+        if (role == 2)
+        {
+            remember_travel_attempt(level);
+            show_travel(role, level, g_player, objects);
+            if (!host_enter_peer_map(level, graph, x, y, z, yaw))
+                Msg("! coop host mirror enter failed level=%s", level);
+            return;
+        }
         if (g_peer.sock != INVALID_SOCKET && !send_travel_grant(role, level, objects))
         {
             if (role == 1 && g_named_count != before) undo_travel(level, g_player);
@@ -2631,6 +2723,45 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
         if (receive_pickup(type,body,body_len)) return true;
         Msg("! coop pickup frame rejected type=%u",unsigned(type)); on_peer_lost(); return false;
     }
+    if (type == MSG_REPLICA_ASK && !g_session_host)
+    {
+        if (!ids_valid()) { on_peer_lost(); return false; }
+        u8 map[COOP_ID_BYTES];
+        if (g_id_server->CoopIDs().Snapshot(map, COOP_ID_BYTES) != g_id_epoch ||
+            !queue_frame(MSG_REPLICA_MAP, map, u16(COOP_ID_BYTES)))
+        { on_peer_lost(); return false; }
+        return true;
+    }
+    if (type == MSG_REPLICA_MAP && g_session_host && g_host_mirror)
+    {
+        if (body_len != COOP_ID_BYTES || !ids_valid() || !reserve_replica_ids(body))
+        { Msg("! coop replica rebind rejected"); on_peer_lost(); return false; }
+        u8 ids[4];
+        wr_u16(ids, g_self_replica);
+        wr_u16(ids + 2, g_other_replica);
+        if (!queue_frame(MSG_REPLICA_IDS, ids, sizeof(ids)))
+        { on_peer_lost(); return false; }
+        spawn_remote_if_known();
+        Msg("* coop replica rebound self=%u other=%u", g_self_replica, g_other_replica);
+        return true;
+    }
+    if (type == MSG_REPLICA_IDS && !g_session_host)
+    {
+        if (body_len != 4 || !ids_valid()) { on_peer_lost(); return false; }
+        const u16 other = rd_u16(body);
+        const u16 self = rd_u16(body + 2);
+        coop_destroy_replica();
+        if (self == other || self == 0 || other == 0 ||
+            !g_id_server->CoopIDs().Reserve(self, g_id_epoch) ||
+            !g_id_server->CoopIDs().Reserve(other, g_id_epoch))
+        { Msg("! coop replica rebind rejected"); on_peer_lost(); return false; }
+        g_self_replica = self;
+        g_other_replica = other;
+        g_have_sent_look = false;
+        spawn_remote_if_known();
+        Msg("* coop replica rebound self=%u other=%u", self, other);
+        return true;
+    }
     if (type == MSG_POSE)
     {
         coop_wire::Pose pose;
@@ -2658,11 +2789,25 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
             on_peer_lost();
             return false;
         }
-        if (!g_remote_dead && !coop_update_replica_appearance(appearance))
+        if (!g_remote_dead)
         {
-            Msg("! coop live appearance apply failed");
-            on_peer_lost();
-            return false;
+            if (!coop_has_replica())
+            {
+                // The level change dropped the old body. Wait until both sides share the new ids.
+                if (ids_valid() && g_other_replica != u16(-1) &&
+                    !coop_create_replica(g_id_server, g_id_epoch, g_other_replica, appearance))
+                {
+                    Msg("! coop live appearance apply failed");
+                    on_peer_lost();
+                    return false;
+                }
+            }
+            else if (!coop_update_replica_appearance(appearance))
+            {
+                Msg("! coop live appearance apply failed");
+                on_peer_lost();
+                return false;
+            }
         }
         g_remote_appearance = appearance;
         return true;
@@ -3590,7 +3735,63 @@ void coop_tick()
         Msg("* coop mirror ready level=%s", g_return_level);
     }
 	// Уход в меню и новая игра снимают уровень. Сессию закрываем, карту сами не грузим.
-	if (!g_menu_client && !g_return_loading && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
+	if (g_host_mirror_loading)
+	{
+		if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
+			pump_peer();
+		const bool ready = g_pGameLevel && !xr_strcmp(current_level_name(), g_host_mirror_level) &&
+			Actor() && Actor()->g_Alive();
+		if (!ready)
+		{
+			const bool named = g_pGameLevel && !xr_strcmp(current_level_name(), g_host_mirror_level);
+			const u32 now = GetTickCount();
+			if (named)
+			{
+				if (!g_host_mirror_named) g_host_mirror_named = now;
+			}
+			else
+				g_host_mirror_named = 0;
+			// [COOP-DBG] the whole-zone reload is slow. Say which level is up while we wait for the actor.
+			static u32 last_wait = 0;
+			if (u32(now - last_wait) >= 1000)
+			{
+				last_wait = now;
+				CSE_ALifeCreatureActor* server_actor = ai().get_alife() ? ai().alife().graph().actor() : nullptr;
+				Msg("[COOP-DBG] host mirror waiting level=%s want=%s client_actor=%u alive=%u server_actor=%u",
+					current_level_name(), g_host_mirror_level,
+					Actor() ? 1u : 0u, Actor() && Actor()->g_Alive() ? 1u : 0u, server_actor ? 1u : 0u);
+				if (server_actor)
+					Msg("[COOP-DBG] host mirror server actor id=%u pos=(%.2f,%.2f,%.2f) node=%u",
+						server_actor->ID, server_actor->o_Position.x, server_actor->o_Position.y,
+						server_actor->o_Position.z, server_actor->m_tNodeID);
+			}
+			const bool level_late = g_host_mirror_at && u32(now - g_host_mirror_at) > 600000;
+			const bool actor_late = g_host_mirror_named && u32(now - g_host_mirror_named) > 60000;
+			if (level_late || actor_late)
+			{
+				Msg("! coop host mirror timed out level=%s now=%s", g_host_mirror_level, current_level_name());
+				on_peer_lost();
+			}
+			return;
+		}
+		if (!bind_ids())
+		{
+			Msg("! coop host mirror lost ids");
+			on_peer_lost();
+			return;
+		}
+		xr_strcpy(g_level, g_host_mirror_level);
+		g_host_mirror_loading = false;
+		g_host_mirror = true;
+		g_have_sent_look = false;
+		Msg("* coop host mirror loaded level=%s", g_level);
+		if (!queue_frame(MSG_REPLICA_ASK, nullptr, 0))
+		{
+			on_peer_lost();
+			return;
+		}
+	}
+	if (!g_menu_client && !g_return_loading && !g_host_mirror_loading && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
 	{
 		Msg("! coop level unloaded, session closed");
 		coop_leave();
@@ -3826,6 +4027,7 @@ bool coop_level_change_locked()
 
 bool coop_reject_level_change()
 {
+    if (g_host_mirror_loading) return false;
     if (coop_level_change_locked()) {
         Msg("! coop level change unavailable in the current host world");
         return true;

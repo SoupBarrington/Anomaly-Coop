@@ -591,11 +591,14 @@ void CGamePersistent::game_loaded()
 {
 	if (Device.dwPrecacheFrame <= 2)
 	{
+		// [COOP-DBG] which loading screen this level change took.
+		Msg("[COOP-DBG] game_loaded hold=%u", coop_session_holds_level() ? 1 : 0);
 		if (g_pGameLevel &&
 			g_pGameLevel->bReady &&
 			(allow_intro() && psDeviceFlags2.test(rsKeypress)) &&
 			load_screen_renderer.b_need_user_input &&
-			m_game_params.m_e_game_type == eGameIDSingle)
+			m_game_params.m_e_game_type == eGameIDSingle &&
+			!coop_session_holds_level())
 		{
 			VERIFY(NULL == m_intro);
 			m_intro = xr_new<CUISequencer>();
