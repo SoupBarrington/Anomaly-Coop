@@ -26,6 +26,8 @@
 
 Прогон 8 на `35B65C0D…`: гипотеза «сохранение пропускает `redundant()`» не подтвердилась. `dog_weak_red` id=25952, `at=(341.01,1.24,37.31)` совпали. `[COOP-DBG] map death kept id=25952 stay=235926000000 redundant_before=0 redundant_after=0` — интервал лёжки около 7.5 лет, труп не лишний. На возврате хост сохранил 26246 объектов. К следующему пакету `[COOP-DBG] travel save death id=25952 present=0`, в сейве уже 26240, клиенту выдано 1289 вместо 1290. Повторный заход: `[COOP-DBG] corpse missing id=25952`. Объект удаляется из реестра между возвратом на Кордон и вторым пакетом, не отбором при записи. Снимок `Backups/2026-12-16-0917-before-corpse-stay`. Точка отката до обнуления времени смерти: `66155b2`.
 
+Прогон 9 на `12A1E332…`: удаление поймано. Сразу после `map death applied id=25951` хост пишет `[COOP-DBG] release site=lua-release` и `alife-release` для `dog_weak_bulterier`. Это офлайн-ветка `CALifeSimulator__release`: скрипт вызвал `release` на уже мёртвом мутанте чужой карты. До возврата на Кордон объекта уже нет.
+
 ## B. Смерть игрока без экрана конца и без нового сейва
 
 Статус: не начато.
@@ -39,6 +41,8 @@
 ## [COOP-DBG]
 
 - `Engine/xray-monolith/src/xrGame/coop_session.cpp` — `coop_debug_poll`, команда `coop_dbg` (`where`, `go`, `kill`, `die`, `corpse`), `debug_handshake`, `debug_flush` раз в секунду, `[COOP-DBG] map death kept`, `[COOP-DBG] travel save death`
+- `Engine/xray-monolith/src/xrGame/coop_world.cpp` — `[COOP-DBG] release site=`
+- `Engine/xray-monolith/src/xrGame/alife_simulator_base.cpp`, `alife_switch_manager.cpp`, `alife_simulator_script.cpp`, `xrServer_process_event_destroy.cpp` — те же метки места удаления
 - `Engine/xray-monolith/src/xrGame/level_changer.cpp` — `[COOP-DBG] travel fire`
 - `Engine/xray-monolith/src/xrGame/coop_session.h` — объявление `coop_debug_poll`
 - `Engine/xray-monolith/src/xrGame/GamePersistent.cpp` — вызов `coop_debug_poll` в `OnFrame`

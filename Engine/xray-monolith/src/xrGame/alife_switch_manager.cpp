@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "coop_world.h"
 #include "coop_world_lifecycle.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
@@ -241,6 +242,7 @@ void CALifeSwitchManager::switch_object(CSE_ALifeDynamicObject* I)
     if (coop_world_handle_switch(objects(),I)) return;
 	if (I->redundant())
 	{
+		coop_debug_release_site("switch-redundant", I->ID, I->s_name.c_str());
 		release(I);
 		return;
 	}
@@ -254,5 +256,8 @@ void CALifeSwitchManager::switch_object(CSE_ALifeDynamicObject* I)
 		try_switch_online(I);
 
 	if (I->redundant())
+	{
+		coop_debug_release_site("switch-redundant-late", I->ID, I->s_name.c_str());
 		release(I);
+	}
 }

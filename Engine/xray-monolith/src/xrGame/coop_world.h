@@ -35,6 +35,8 @@ bool coop_world_bind_stalker_tree(const CALifeObjectRegistry& registry,const coo
 bool coop_world_bind_mirror_root(const CALifeObjectRegistry& registry,CSE_ALifeDynamicObject* object,
     const coop_world::Scope& scope,u32 host_life,u32 parent_life,bool commit,bool inventory_birth=false);
 bool coop_world_block_delete(const CSE_Abstract* object,const CALifeObjectRegistry* registry=nullptr);
+void coop_debug_watch_release(u16 id);
+void coop_debug_release_site(const char* site, u16 id, const char* section);
 bool coop_world_block_ownership(const CSE_Abstract* object);
 bool coop_world_block_hit(const CSE_Abstract* object);
 bool coop_world_destructible_target(const CSE_Abstract* object);

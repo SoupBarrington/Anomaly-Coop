@@ -4240,6 +4240,19 @@ static bool coop_world_verify_dog_navigation(const coop_world::Scope& scope,cons
         coop_world::read_dog_navigation(bundle.native,layout,bundle.navigation_lives,resolve,navigation,nullptr) &&
         dog_navigation_matches(*dog,navigation);
 }
+static u16 g_debug_watch_release = 0;
+
+void coop_debug_watch_release(u16 id)
+{
+    g_debug_watch_release = id;
+}
+
+void coop_debug_release_site(const char* site, u16 id, const char* section)
+{
+    if (!id || id != g_debug_watch_release) return;
+    Msg("[COOP-DBG] release site=%s id=%u section=%s", site ? site : "?", unsigned(id), section ? section : "?");
+}
+
 static bool retire_offmap_object(const coop_world::Scope& scope,uint32_t life,uint32_t parent)
 {
     if(!loaded_registry || !materialization_sealed || !g_pGameLevel || !Level().Server || !ai().get_alife() ||
@@ -4254,6 +4267,7 @@ static bool retire_offmap_object(const coop_world::Scope& scope,uint32_t life,ui
         ai().game_graph().vertex(native->m_tGraphID)->level_id()==ai().game_graph().vertex(ai().alife().graph().actor()->m_tGraphID)->level_id())return false;
     auto after=loaded_bindings;
     if(!after.retire_offmap(scope,life,expected,owner))return false;
+    coop_debug_release_site("retire-offmap", id, native->s_name.c_str());
     const_cast<CALifeSimulator&>(ai().alife()).release(native,true);
     if(loaded_registry->object(id,true))return false;
     loaded_bindings=std::move(after);return true;

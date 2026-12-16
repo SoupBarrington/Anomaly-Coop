@@ -276,6 +276,8 @@ void CALifeSimulatorBase::create(CSE_ALifeObject* object)
 
 void CALifeSimulatorBase::release(CSE_Abstract* abstract, bool alife_query)
 {
+    if (abstract)
+        coop_debug_release_site("alife-release", abstract->ID, abstract->s_name.c_str());
     if (coop_world_block_delete(abstract,&objects())) return;
     coop_world_audit_work(objects(),coop_world::MirrorWork::Release);
     coop_world_audit_mutation(coop_world::Mutation::AlifeRelease,abstract,65535,nullptr,&objects());

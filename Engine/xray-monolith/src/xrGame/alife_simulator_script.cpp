@@ -357,6 +357,7 @@ void CALifeSimulator__release(CALifeSimulator* self, CSE_Abstract* object, bool)
 	if (!alife_object) return;
 	if (!alife_object->m_bOnline)
 	{
+		coop_debug_release_site("lua-release", object->ID, object->s_name.c_str());
 		self->release(object, true);
 		return;
 	}
@@ -367,6 +368,7 @@ void CALifeSimulator__release(CALifeSimulator* self, CSE_Abstract* object, bool)
 	packet.w_u32(Level().timeServer());
 	packet.w_u16(GE_DESTROY);
 	packet.w_u16(object->ID);
+	coop_debug_release_site("lua-destroy", object->ID, object->s_name.c_str());
 	Level().Send(packet, net_flags(TRUE,TRUE));
 }
 

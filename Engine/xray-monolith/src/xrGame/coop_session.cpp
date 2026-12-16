@@ -2134,6 +2134,7 @@ static void apply_map_death(u16 id, float x, float y, float z, float yaw, u32 no
         stay = monster->m_stay_after_death_time_interval;
     creature->m_game_death_time = 0;
     g_debug_last_map_death = id;
+    coop_debug_watch_release(id);
     Msg("[COOP-DBG] map death kept id=%u stay=%I64u redundant_before=%d redundant_after=%d",
         unsigned(id), stay, redundant_before, object->redundant() ? 1 : 0);
     Msg("* coop map death applied id=%u section=%s level=%s at=(%.2f,%.2f,%.2f)", unsigned(id), object->s_name.c_str(), name,

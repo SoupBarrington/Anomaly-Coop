@@ -103,7 +103,10 @@ void xrServer::Process_event_destroy(NET_Packet& P, ClientID sender, u32 time, u
 		game_sv_Single* _game = smart_cast<game_sv_Single*>(game);
 		VERIFY(_game);
 		if (ai().alife().objects().object(id_dest, true))
+		{
+			coop_debug_release_site("event-destroy", e_dest->ID, e_dest->s_name.c_str());
 			_game->alife().release(e_dest, false);
+		}
 	}
 
 	if (game)
