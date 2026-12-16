@@ -39,7 +39,7 @@
 // Длина не включает сами 4 байта заголовка.
 // Номера 1-8 сохранены, 9 — подтверждение резерва id в обе стороны.
 
-static const u16 COOP_PROTO = 100; // 100 stores where a foreign-map creature died; 99 kept the host copy at its old A-Life point
+static const u16 COOP_PROTO = 101; // 101: host coop_reload; 100 stored where a foreign-map creature died
 static const u16 COOP_PORT = 5447;
 static const u16 COOP_MAP_ID = 1;
 static const u32 COOP_ID_BYTES = 8192;
@@ -91,7 +91,7 @@ enum CoopMsg : u16
     MSG_SHOT=34, MSG_SHOT_RESULT=35, MSG_MEDKIT_RETURN=36, MSG_STALKER_VIEW=37, MSG_HARVEST=38,
     MSG_MUZZLE=39, MSG_TRAVEL=40, MSG_TRAVEL_GRANT=41,
     MSG_TRAVEL_PACKAGE=42, MSG_TRAVEL_CHUNK=43, MSG_TRAVEL_ARRIVED=44, MSG_BREAK=45,
-    MSG_MAP_DEATH=46, MSG_MIRROR_READY=47
+    MSG_MAP_DEATH=46, MSG_MIRROR_READY=47, MSG_RELOAD=48
 };
 
 enum CoopRefuse : u16
@@ -194,6 +194,12 @@ static bool g_arrival_valid = false;
 static float g_arrival_x = 0, g_arrival_y = 0, g_arrival_z = 0, g_arrival_yaw = 0;
 static char g_arrival_level[64] = {};
 static bool g_return_loading = false;
+static bool g_reload_loading = false;
+static bool g_reload_disconnected = false;
+static bool g_reload_started = false;
+static bool g_reload_expect = false;
+static u32 g_reload_at = 0;
+static char g_reload_name[96] = {};
 static bool g_return_disconnected = false;
 static bool g_return_ready = false;
 extern string_path g_last_saved_game;
@@ -228,6 +234,11 @@ static void reset_travel_wire()
     g_return_loading = false;
     g_return_disconnected = false;
     g_return_ready = false;
+    g_reload_loading = false;
+    g_reload_disconnected = false;
+    g_reload_started = false;
+    g_reload_expect = false;
+    g_reload_name[0] = 0;
 }
 
 static void reset_travel_trip()
@@ -1961,6 +1972,7 @@ static bool travel_quiet(u16 type)
     case MSG_BREAK:
     case MSG_MAP_DEATH:
     case MSG_MIRROR_READY:
+    case MSG_RELOAD:
         return false;
     default:
         return true;
@@ -1969,7 +1981,7 @@ static bool travel_quiet(u16 type)
 
 bool coop_session_holds_level()
 {
-    return g_travel_loading || g_return_loading;
+    return g_travel_loading || g_return_loading || g_reload_loading;
 }
 
 bool coop_break_authority()
@@ -2796,14 +2808,28 @@ static bool handle_frame(u16 type, const u8* body, u16 body_len)
         show_travel(role, level, g_other, granted);
         return true;
     }
+    if (type == MSG_RELOAD && !g_session_host && !body_len)
+    {
+        g_local_dead = false;
+        begin_mirror_return(g_level);
+        if (!g_return_loading)
+        {
+            Msg("! coop reload refused on client");
+            on_peer_lost();
+            return false;
+        }
+        Msg("* coop reload accepted level=%s", g_level);
+        return true;
+    }
     if (type == MSG_MIRROR_READY && g_session_host && !body_len)
     {
-        if (!g_peer_away)
+        if (!g_peer_away && !g_reload_expect)
         {
             Msg("! coop mirror ready rejected");
             on_peer_lost();
             return false;
         }
+        g_reload_expect = false;
         release_remote_authority();
         g_peer_away = false;
         g_window_active = false;
@@ -3488,6 +3514,129 @@ public:
 };
 }
 
+static bool scop_exists(const char* full)
+{
+    const DWORD attr = GetFileAttributesA(full);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static bool read_coop_last(char* name, unsigned cap)
+{
+    string_path path;
+    FS.update_path(path, "$app_data_root$", "coop_last.txt");
+    const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    char text[128];
+    DWORD length = 0;
+    const BOOL read = ReadFile(file, text, 127, &length, nullptr);
+    CloseHandle(file);
+    if (!read || !length || length > 96) return false;
+    text[length] = 0;
+    unsigned n = 0;
+    while (text[n] && text[n] != '\r' && text[n] != '\n') ++n;
+    text[n] = 0;
+    if (!text[0]) return false;
+    xr_strcpy(name, cap, text);
+    return true;
+}
+
+static bool find_coop_save(char* full, unsigned cap)
+{
+    string_path saved;
+    FS.update_path(saved, "$game_saves$", "coop_reload.scop");
+    char* slash = strrchr(saved, '\\');
+    if (!slash) slash = strrchr(saved, '/');
+    if (!slash) return false;
+    slash[1] = 0;
+    char last[96];
+    if (read_coop_last(last, sizeof(last)))
+    {
+        char candidate[MAX_PATH];
+        xr_sprintf(candidate, "%s%s.scop", saved, last);
+        if (scop_exists(candidate))
+        {
+            xr_strcpy(full, cap, candidate);
+            return true;
+        }
+    }
+    char pattern[MAX_PATH];
+    xr_sprintf(pattern, "%scoop*.scop", saved);
+    WIN32_FIND_DATAA data;
+    const HANDLE found = FindFirstFileA(pattern, &data);
+    if (found == INVALID_HANDLE_VALUE) return false;
+    ULARGE_INTEGER best_time = {};
+    char best[MAX_PATH] = {};
+    do
+    {
+        const char* file_name = data.cFileName;
+        if (!strncmp(file_name, "coop_travel", 11) || !strncmp(file_name, "coop_boot", 9) || !strncmp(file_name, "coop_reload", 11))
+            continue;
+        ULARGE_INTEGER stamp;
+        stamp.LowPart = data.ftLastWriteTime.dwLowDateTime;
+        stamp.HighPart = data.ftLastWriteTime.dwHighDateTime;
+        if (!best[0] || stamp.QuadPart >= best_time.QuadPart)
+        {
+            best_time = stamp;
+            xr_sprintf(best, "%s%s", saved, file_name);
+        }
+    }
+    while (FindNextFileA(found, &data));
+    FindClose(found);
+    if (!best[0]) return false;
+    xr_strcpy(full, cap, best);
+    return true;
+}
+
+static void coop_reload()
+{
+    if (!g_session_host || g_state != ST_INMAP || g_peer.phase != PH_LIVE || g_peer.sock == INVALID_SOCKET ||
+        g_reload_loading || g_travel_loading || g_return_loading || g_travel_hold)
+    {
+        Msg("! coop reload unavailable");
+        return;
+    }
+    char source[MAX_PATH];
+    if (!find_coop_save(source, sizeof(source)))
+    {
+        Msg("! coop reload: no coop save");
+        return;
+    }
+    string_path dest;
+    FS.update_path(dest, "$game_saves$", "coop_reload.scop");
+    if (!CopyFileA(source, dest, FALSE))
+    {
+        Msg("! coop reload: cannot copy %s", source);
+        return;
+    }
+    xr_strcpy(g_reload_name, "coop_reload");
+    g_reload_loading = true;
+    g_reload_disconnected = false;
+    g_reload_started = false;
+    g_reload_expect = false;
+    g_reload_at = GetTickCount();
+    Msg("* coop reload starting file=%s", source);
+}
+
+void coop_note_save(const char* name)
+{
+    if (!name || !name[0] || strchr(name, '\r') || strchr(name, '\n') || strlen(name) > 80) return;
+    string_path path;
+    FS.update_path(path, "$app_data_root$", "coop_last.txt");
+    const HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(file, name, DWORD(strlen(name)), &written, nullptr);
+    CloseHandle(file);
+    Msg("* coop save noted %s", name);
+}
+
+class CCC_CoopReload : public IConsole_Command
+{
+public:
+    CCC_CoopReload(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; }
+    virtual void Execute(LPCSTR) { coop_reload(); }
+};
+
 void coop_register_commands()
 {
 	static CCC_CoopHost host_cmd("host");
@@ -3495,11 +3644,13 @@ void coop_register_commands()
 	static CCC_CoopLeave leave_cmd("leave");
 	static CCC_CoopStatus status_cmd("status");
 	static CCC_CoopDebug debug_cmd("coop_dbg");
+    static CCC_CoopReload reload_cmd("coop_reload");
 	Console->AddCommand(&host_cmd);
 	Console->AddCommand(&join_cmd);
 	Console->AddCommand(&leave_cmd);
 	Console->AddCommand(&status_cmd);
 	Console->AddCommand(&debug_cmd);
+    Console->AddCommand(&reload_cmd);
 }
 
 static void debug_handshake()
@@ -3547,7 +3698,7 @@ void coop_tick()
 		pump_close();
 		return;
 	}
-	if (g_travel_loading)
+    if (g_travel_loading)
 	{
 		if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
 			pump_peer();
@@ -3555,6 +3706,62 @@ void coop_tick()
 			finish_travel_load();
 		return;
 	}
+    if (g_reload_loading)
+    {
+        if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
+            pump_peer();
+        if (!g_reload_disconnected)
+        {
+            coop_world_journal_end();
+            release_ids();
+            Engine.Event.Signal("KERNEL:disconnect");
+            g_reload_disconnected = true;
+            Msg("* coop reload unloading");
+            return;
+        }
+        if (u32(GetTickCount() - g_reload_at) > 120000)
+        {
+            Msg("! coop reload timed out");
+            on_peer_lost();
+            return;
+        }
+        if (!g_reload_started)
+        {
+            if (g_pGameLevel) return;
+            char command[160];
+            xr_sprintf(command, "start server(%s/single/alife/load)", g_reload_name);
+            Console->Execute(command);
+            g_reload_started = true;
+            return;
+        }
+        if (!g_pGameLevel || !ai().get_alife() || !Actor() || !Actor()->g_Alive()) return;
+        if (!bind_ids())
+        {
+            Msg("! coop reload lost the id registry");
+            on_peer_lost();
+            return;
+        }
+        if (!coop_world_journal_begin(g_world_scope))
+        {
+            Msg("! coop reload cannot restart the journal");
+            on_peer_lost();
+            return;
+        }
+        g_reload_loading = false;
+        g_local_dead = false;
+        g_remote_dead = false;
+        g_peer_away = false;
+        g_state = ST_INMAP;
+        xr_strcpy(g_level, current_level_name());
+        g_reload_expect = true;
+        Msg("* coop reload loaded level=%s save=%s", g_level, g_reload_name);
+        if (!queue_frame(MSG_RELOAD, nullptr, 0) || !flush_peer())
+        {
+            on_peer_lost();
+            return;
+        }
+        return;
+    }
     if (g_return_loading && !g_return_ready)
     {
         if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
@@ -3590,13 +3797,13 @@ void coop_tick()
         Msg("* coop mirror ready level=%s", g_return_level);
     }
 	// Уход в меню и новая игра снимают уровень. Сессию закрываем, карту сами не грузим.
-	if (!g_menu_client && !g_return_loading && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
+	if (!g_menu_client && !g_return_loading && !g_reload_loading && (!g_pGameLevel || xr_strcmp(current_level_name(), g_level) != 0 || !ids_valid()))
 	{
 		Msg("! coop level unloaded, session closed");
 		coop_leave();
 		return;
 	}
-    if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_LIVE && g_peer.phase != PH_CLOSING && !g_menu_client && !g_return_loading && !coop_local_alive())
+    if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_LIVE && g_peer.phase != PH_CLOSING && !g_menu_client && !g_return_loading && !g_reload_loading && !coop_local_alive())
     {
         Msg("! coop actor died during handshake");
         on_peer_lost();

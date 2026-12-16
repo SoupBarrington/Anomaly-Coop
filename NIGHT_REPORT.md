@@ -40,7 +40,11 @@
 
 Статус: в работе. Зависит от B, B по логам зелёный.
 
-`decisions.md`: сейва нет — хосту сказано, в меню никого не выкидывает. Ночной текст и `work-order.md` говорят «оба в меню». Беру закрытое решение: в меню не выкидывать.
+`decisions.md`: сейва нет — хосту сказано, в меню никого не выкидывает. Ночной текст и `work-order.md` говорят «оба в меню». Беру закрытое решение: в меню не выкидывать. `decisions.md` не менялся.
+
+Команда `coop_reload` только у хоста, пока оба в карте. Имя последнего сейва пишется в `appdata\coop_last.txt` из `save`. Если файла нет, берётся самый новый `coop*.scop`, кроме `coop_travel`, `coop_boot` и `coop_reload`. Копия кладётся в `coop_reload.scop`, потому что `start server` ломается на пробеле в имени. Нет сейва: строка `! coop reload: no coop save`, сессия жива. Иначе хост заново грузит эту копию, не закрывая сокет, и шлёт клиенту `MSG_RELOAD` (протокол 101). Клиент уходит в уже существующий возврат зеркала.
+
+Прогон 1, exe `58489BD7…`, `Docs/night-step4c.ps1`. Сценарий (в) прошёл: `! coop reload: no coop save`, хост и клиент `where level=l01_escape alive=1`. Сценарий (а): `boar_strong` id=26964, клиент умер, хост написал `* coop reload starting file=night.scop` и `* coop reload unloading`, затем `Cannot find saved game ...\coop_reload.scop` и FATAL в `CALifeUpdateManager::load` (строка 307). CopyFile создал файл после старта, индекс `FS` его не видит. У `coop_travel` тот же обход: `flNeedRescan`. Сейвы из `Backups/2026-12-16-night-saves-hold` возвращены. Сценарии (а) и (б) не дошли до проверки трупа.
 
 ## [COOP-DBG]
 

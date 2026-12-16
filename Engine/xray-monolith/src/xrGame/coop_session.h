@@ -32,6 +32,7 @@ void coop_map_death_send(u16 id);
 bool coop_reject_load();
 // Only the active co-op session suppresses the local single-player death tutorial.
 bool coop_suppress_game_over();
+void coop_note_save(const char* name);
 bool coop_character_submit(const char* name, const char* faction, const char* spawn, const char* icon, const char* gear);
 void coop_character_cancel();
 bool coop_harvest_request(u16 local,unsigned knife,unsigned condition,bool kit,const char* part);
