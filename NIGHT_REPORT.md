@@ -32,13 +32,15 @@
 
 ## B. Смерть игрока без экрана конца и без нового сейва
 
-Статус: не начато.
+Статус: готово по логам.
 
-В коде уже есть `coop_suppress_game_over` при `InMap` и `MSG_DIED` (`* coop local player died`, `* coop player died`). Команды `coop_reload` в дереве нет.
+Прогон `Docs/night-step4.ps1`, код выхода 0. Клиент: `* coop local player died; waiting for leave, no respawn in this slice`, затем `where level=l01_escape alive=0`. Хост: `* coop player died player=2 replica=4; session continues`, затем `where ... alive=1`. Строки `game_over` нет. Каталоги `savedgames` хоста и клиента не изменились (`HOST_SAVES none`, `CLIENT_SAVES none`). Экран конца в этом прогоне не снимался скриншотом: его нет в логе, уровень у умершего не закрылся. Руками остаётся глянуть, что меню конца действительно не всплыло.
 
 ## C. coop_reload и сценарии а, б, в
 
-Статус: не начато. Зависит от B.
+Статус: в работе. Зависит от B, B по логам зелёный.
+
+`decisions.md`: сейва нет — хосту сказано, в меню никого не выкидывает. Ночной текст и `work-order.md` говорят «оба в меню». Беру закрытое решение: в меню не выкидывать.
 
 ## [COOP-DBG]
 
