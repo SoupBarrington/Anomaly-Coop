@@ -3608,6 +3608,12 @@ static void coop_reload()
         Msg("! coop reload: cannot copy %s", source);
         return;
     }
+    FS_Path* saves = FS.get_path("$game_saves$");
+    if (saves)
+    {
+        saves->m_Flags.set(FS_Path::flNeedRescan, TRUE);
+        FS.m_Flags.set(CLocatorAPI::flNeedRescan, TRUE);
+    }
     xr_strcpy(g_reload_name, "coop_reload");
     g_reload_loading = true;
     g_reload_disconnected = false;

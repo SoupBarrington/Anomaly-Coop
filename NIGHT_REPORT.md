@@ -44,7 +44,9 @@
 
 Команда `coop_reload` только у хоста, пока оба в карте. Имя последнего сейва пишется в `appdata\coop_last.txt` из `save`. Если файла нет, берётся самый новый `coop*.scop`, кроме `coop_travel`, `coop_boot` и `coop_reload`. Копия кладётся в `coop_reload.scop`, потому что `start server` ломается на пробеле в имени. Нет сейва: строка `! coop reload: no coop save`, сессия жива. Иначе хост заново грузит эту копию, не закрывая сокет, и шлёт клиенту `MSG_RELOAD` (протокол 101). Клиент уходит в уже существующий возврат зеркала.
 
-Прогон 1, exe `58489BD7…`, `Docs/night-step4c.ps1`. Сценарий (в) прошёл: `! coop reload: no coop save`, хост и клиент `where level=l01_escape alive=1`. Сценарий (а): `boar_strong` id=26964, клиент умер, хост написал `* coop reload starting file=night.scop` и `* coop reload unloading`, затем `Cannot find saved game ...\coop_reload.scop` и FATAL в `CALifeUpdateManager::load` (строка 307). CopyFile создал файл после старта, индекс `FS` его не видит. У `coop_travel` тот же обход: `flNeedRescan`. Сейвы из `Backups/2026-12-16-night-saves-hold` возвращены. Сценарии (а) и (б) не дошли до проверки трупа.
+Прогон 1, exe `58489BD7…`. Сценарий (в) прошёл: `! coop reload: no coop save`, оба `where level=l01_escape alive=1`. Сценарий (а) упал: `Cannot find saved game ...\coop_reload.scop`, FATAL в `CALifeUpdateManager::load`. CopyFile создал файл после старта, индекс `FS` его не видел.
+
+Прогон 2, exe `2455197E…`. Индекс перечитывается, как у `coop_travel`. Хост доехал: `* coop reload loaded level=l01_escape save=coop_reload`. Клиент принял снимок и дошёл до `End of synchronization`, затем `! coop window apply rejected error=8 sequence=753 life=14831` (`RegistryRemove`, `LifecycleChange`) и `* coop drop before spawn`. Журнал перезапускался в момент загрузки и за время выгрузки клиента накопил удаления, которые хвост не смог наложить на свежий снимок. Сейвы снова возвращены.
 
 ## [COOP-DBG]
 
