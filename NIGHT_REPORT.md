@@ -99,10 +99,14 @@
 
 Проверка `Docs/night-host-mirror.ps1`, exit 0. Клиент уже на `k00_marsh`. После `coop_dbg go k00_marsh` у хоста: `* coop host mirror loaded level=k00_marsh`, `where level=k00_marsh at=(558.04,2.23,-180.64) alive=1`. У клиента тот же уровень и та же точка. `status` : `protocol=101 session_host=1 body=visible name=Stalker level=k00_marsh`.
 
-Exe `FB34E01AA3E7DA50B373F3967DBFBCB381D33C327231B1B8E1424454B349F48F`. Протокол 101: старый exe с этим не соединится.
+Exe первой сборки `FB34E01AA3E7DA50B373F3967DBFBCB381D33C327231B1B8E1424454B349F48F`. Протокол 101: старый exe с этим не соединится.
 
 Живые НПС клиента на экран хоста ещё не приезжают. Хост видит тело клиента и свою замороженную копию карты. Это следующий слой, не этот заход.
 
-Отладочные строки, префикс `[COOP-DBG]`: `host mirror waiting`, `host mirror server actor`, `game_loaded hold`.
+Игрок 17 декабря: тот же переход из игры, хост падает. Дамп читает адрес `0x10` в `coop_tick`. Пока карту снимают, `Level().game` уже `null`, а ожидание раз в секунду звало `Actor()`. `Actor()` читает тип игры через этот указатель. Строка `[error][10035]` в логе — остаток сокета, не причина падения.
+
+Повторный прогон `Docs/night-host-mirror.ps1`, exit 0. Ожидание написало `host mirror waiting level=l01_escape want=k00_marsh` и не упало. Дальше `* coop host mirror loaded level=k00_marsh`, оба `where level=k00_marsh at=(558.04,2.23,-180.64) alive=1`, `session_host=1`. Exe `9F642329D6F32A78D71AE26E63D0349F49658AC177FA0B9053C9C9A673BB844B`.
+
+Отладочные строки, префикс `[COOP-DBG]`: `host mirror waiting level=`, `game_loaded hold`. Строка `host mirror server actor` убрана: она звала симулятор в момент снятия уровня.
 
 Дальше B101.

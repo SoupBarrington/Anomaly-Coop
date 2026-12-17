@@ -3739,11 +3739,13 @@ void coop_tick()
 	{
 		if (g_peer.sock != INVALID_SOCKET && g_peer.phase != PH_CLOSING)
 			pump_peer();
-		const bool ready = g_pGameLevel && !xr_strcmp(current_level_name(), g_host_mirror_level) &&
-			Actor() && Actor()->g_Alive();
+		// Пока уровень снимают, g_pGameLevel ещё есть, а Level().game уже null.
+		// Actor() зовёт Game().Type() и читает этот null. Ждём, пока новая карта реально встала.
+		const bool level_live = g_pGameLevel && g_pGameLevel->bReady && Level().game;
+		const bool named = level_live && !xr_strcmp(current_level_name(), g_host_mirror_level);
+		const bool ready = named && Actor() && Actor()->g_Alive();
 		if (!ready)
 		{
-			const bool named = g_pGameLevel && !xr_strcmp(current_level_name(), g_host_mirror_level);
 			const u32 now = GetTickCount();
 			if (named)
 			{
@@ -3751,19 +3753,13 @@ void coop_tick()
 			}
 			else
 				g_host_mirror_named = 0;
-			// [COOP-DBG] the whole-zone reload is slow. Say which level is up while we wait for the actor.
+			// [COOP-DBG] the whole-zone reload is slow. The name only: Actor() is not safe until the level is live.
 			static u32 last_wait = 0;
 			if (u32(now - last_wait) >= 1000)
 			{
 				last_wait = now;
-				CSE_ALifeCreatureActor* server_actor = ai().get_alife() ? ai().alife().graph().actor() : nullptr;
-				Msg("[COOP-DBG] host mirror waiting level=%s want=%s client_actor=%u alive=%u server_actor=%u",
-					current_level_name(), g_host_mirror_level,
-					Actor() ? 1u : 0u, Actor() && Actor()->g_Alive() ? 1u : 0u, server_actor ? 1u : 0u);
-				if (server_actor)
-					Msg("[COOP-DBG] host mirror server actor id=%u pos=(%.2f,%.2f,%.2f) node=%u",
-						server_actor->ID, server_actor->o_Position.x, server_actor->o_Position.y,
-						server_actor->o_Position.z, server_actor->m_tNodeID);
+				Msg("[COOP-DBG] host mirror waiting level=%s want=%s",
+					g_pGameLevel ? current_level_name() : "", g_host_mirror_level);
 			}
 			const bool level_late = g_host_mirror_at && u32(now - g_host_mirror_at) > 600000;
 			const bool actor_late = g_host_mirror_named && u32(now - g_host_mirror_named) > 60000;
